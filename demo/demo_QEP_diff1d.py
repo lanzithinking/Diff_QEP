@@ -16,11 +16,11 @@ random.seed(seed)
 np.random.seed(seed)
 torch.manual_seed(seed)
 
-POWER = torch.tensor(2.0)
+POWER = torch.tensor(1.5)
 
 # generate data
 lb, ub = 0.0, 1.0
-n = 100
+n = 50
 
 f = {'fun': lambda ts: torch.tensor([1.5*t*(t>=0 and t<=1) + (3.5-2*t)*(t>1 and t<=1.5) + (3*t-4)*(t>1.5 and t<=2) for t in ts]),
      'diff': lambda ts: torch.tensor([1.5*(t>=0 and t<=1) - 2*(t>1 and t<=1.5) + 3*(t>1.5 and t<=2) for t in ts])}
@@ -38,9 +38,10 @@ train_y += 0.1 * torch.randn(n, 2)
 class QEPModelWithDerivatives(gpytorch.models.ExactQEP):
     def __init__(self, train_x, train_y, likelihood):
         super(QEPModelWithDerivatives, self).__init__(train_x, train_y, likelihood)
-        self.mean_module = gpytorch.means.ConstantMeanGrad()
+        # self.mean_module = gpytorch.means.ConstantMeanGrad()
+        self.mean_module = gpytorch.means.LinearMeanGrad(train_x.size(-1))
         # self.base_kernel = gpytorch.kernels.RBFKernelGrad()
-        self.base_kernel = gpytorch.kernels.Matern52KernelGrad()
+        self.base_kernel = gpytorch.kernels.Matern52KernelGrad(nu=1.5)
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
 
     def forward(self, x):
@@ -78,7 +79,6 @@ for i in range(training_iter):
     optimizer.step()
 
 # Set into eval mode
-model.train()
 model.eval()
 likelihood.eval()
 
@@ -87,7 +87,7 @@ f, (y1_ax, y2_ax) = plt.subplots(1, 2, figsize=(12, 6))
 
 # Make predictions
 with torch.no_grad(), gpytorch.settings.max_cg_iterations(50):
-    test_x = torch.linspace(lb, ub, 51)
+    test_x = torch.linspace(lb, ub, 500)
     predictions = likelihood(model(test_x))
     mean = predictions.mean
     lower, upper = predictions.confidence_region()
