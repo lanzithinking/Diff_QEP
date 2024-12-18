@@ -1,7 +1,7 @@
-from Gram_matrix import Gram_matrix_assembly
+from Gram_matrix import Gram_matrix_assembly, construct_Theta_test
 from sample_points import sampled_pts_grid
 import numpy as np
-import torch
+import torch, warnings
 
 
 class Burgers(object):
@@ -13,12 +13,14 @@ class Burgers(object):
         self.rhs = rhs
         self.domain = domain
 
-    def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
-        if sampled_type == 'grid':
-            Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=True)
+    def sampled_pts(self, N_domain, N_boundary, sampled_type='random'):
+        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=True)
+        if sampled_type == 'random':
+            Xd += np.random.randn(*Xd.shape) * 1e-2
+        elif sampled_type == 'grid':
+            warnings.warn('Grid points for Burgers equation may give wrong solution', UserWarning)
         else:
-            raise ValueError('sampled_type should be grid')
-        Xd += np.random.randn(*Xd.shape) * 1e-2
+            raise ValueError('sampled_type should be grid or random')
         self.X_domain = torch.from_numpy(Xd)
         self.X_boundary = torch.from_numpy(Xb)
         self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
@@ -26,7 +28,7 @@ class Burgers(object):
 
     def Gram_matrix(self, K, nugget):
         self.kernel = K
-        Theta = Gram_matrix_assembly(self.X_domain, self.X_boundary, self.kernel)
+        Theta = Gram_matrix_assembly(self.X_domain, self.X_boundary, self.__class__.__name__, self.kernel)
         N_domain = self.X_domain.shape[0]
         if nugget['t'] == 'adaptive':
             # calculate trace
@@ -64,7 +66,9 @@ class Burgers(object):
                         v3, # u_{xx}
                         v0, # u
                         self.bdy_g))
-        return torch.linalg.solve(self.L, vv).pow(2).sum()
+        r = torch.linalg.solve(self.L, vv).pow(2).sum()
+        q = 2
+        return (1-q/2) * vv.shape[0] * torch.log(r) + r.pow(q/2)
     
     def grad_loss(self, z):
         return torch.autograd.grad(self.loss(z), z, create_graph=True, only_inputs=True, )[0]
@@ -108,6 +112,11 @@ class Burgers(object):
         self.sol_sampled_pts = v0
         self.solution = torch.cat((self.nu*v3+self.rhs_f-self.alpha*v0*v2, v2, v3, v0, self.bdy_g), axis=0).detach()
 
+    def test(self, X_test):
+        self.X_test = X_test.to(self.X_domain.dtype)
+        Theta = construct_Theta_test(self.X_test, self.X_domain, self.X_boundary, self.__class__.__name__, self.kernel)
+        self.extended_sol = Theta @ torch.linalg.solve(self.L.T, torch.linalg.solve(self.L, self.solution))
+
     def plot_solution(self):
         N_domain = self.X_domain.shape[0]
         x = self.X_domain.T[1]
@@ -120,13 +129,14 @@ class Burgers(object):
         # PDE: u_t+ \alpha u u_x-\nu u_{xx}=0
         import plotly.graph_objects as go
         return go.Figure(data=[
-                go.Scatter3d(x=x, y=t, z=u, name='u', mode='markers'),
-                go.Scatter3d(x=x, y=t, z=u_t, name='u_t', mode='markers'),
-                go.Scatter3d(x=x, y=t, z=u_x, name='u_x', mode='markers'),
-                go.Scatter3d(x=x, y=t, z=u_xx, name='u_xx', mode='markers'),
-                go.Scatter3d(x=x, y=t, z=residual, name='residual', mode='markers'),
+                go.Scatter3d(x=x, y=t, z=u, name='u', mode='markers', marker=dict(size=3)),
+                go.Scatter3d(x=x, y=t, z=u_t, name='u_t', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=x, y=t, z=u_x, name='u_x', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=x, y=t, z=u_xx, name='u_xx', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=x, y=t, z=residual, name='residual', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=self.X_test.T[1], y=self.X_test.T[0], z=self.extended_sol,
+                            name='test', mode='markers', marker=dict(size=3)),
                 go.Scatter3d(x=self.X_boundary.T[1], y=self.X_boundary.T[0],
                             z=self.solution[4*N_domain:],
-                            name='boundary', mode='markers')],
-            layout=dict(scene=dict(
-                xaxis=dict(range=[-1,1]), yaxis=dict(title='t', range=[0,1]))))
+                            name='boundary', mode='markers', marker=dict(size=3))],
+            layout=dict(scene=dict(xaxis=dict(range=[-1,1]), yaxis=dict(title='t', range=[0,1]))))

@@ -1,67 +1,91 @@
 import torch
 from kernels import Gaussian_kernel
+SUPPORTED_EQUATIONS = ['Burgers']
 
-def Gram_matrix_assembly(X_domain, X_boundary, K:Gaussian_kernel):
+def Gram_matrix_assembly(X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
     assert(X_domain.dtype == X_boundary.dtype)
     assert(X_domain.shape[1] == X_boundary.shape[1])
+    assert(eqn in SUPPORTED_EQUATIONS)
 
-    N_domain = X_domain.shape[0]
-    N_boundary = X_boundary.shape[0]
+    Nd = X_domain.shape[0]
+    Nb = X_boundary.shape[0]
 
-    Xd0 = X_domain[:, 0]
-    Xd1 = X_domain[:, 1]
+    # interior + boundary points coordinates
+    Xdb = torch.cat([X_domain, X_boundary], dim=0)
 
-    Xdb0 = torch.cat([Xd0, X_boundary[:, 0]])
-    Xdb1 = torch.cat([Xd1, X_boundary[:, 1]])
-
-    Theta = torch.zeros((4*N_domain + N_boundary, 4*N_domain + N_boundary),
-                        dtype=X_domain.dtype)
-
-    # interior -- interior interactions
-    vars = dict(
-        x1 = torch.tile(Xd0, (N_domain, 1)).T.flatten().requires_grad_(True),
-        x2 = torch.tile(Xd1, (N_domain, 1)).T.flatten().requires_grad_(True),
-        y1 = torch.tile(Xd0, (N_domain, 1)).flatten().requires_grad_(True),
-        y2 = torch.tile(Xd1, (N_domain, 1)).flatten().requires_grad_(True))
-    Theta[:N_domain, :N_domain] =\
-        K.D_kappa(['x1', 'y1'], vars).detach().reshape(N_domain, N_domain)
-    Theta[:N_domain, N_domain:2*N_domain] =\
-        K.D_kappa(['x1', 'y2'], vars).detach().reshape(N_domain, N_domain)
-    Theta[:N_domain, 2*N_domain:3*N_domain] =\
-        K.D_kappa(['x1', 'y2', 'y2'], vars).detach().reshape(N_domain, N_domain)
-    Theta[N_domain:2*N_domain, N_domain:2*N_domain] =\
-        K.D_kappa(['x2', 'y2'], vars).detach().reshape(N_domain, N_domain)
-    Theta[N_domain:2*N_domain, 2*N_domain:3*N_domain] =\
-        K.D_kappa(['x2', 'y2', 'y2'], vars).detach().reshape(N_domain, N_domain)
-    Theta[2*N_domain:3*N_domain, 2*N_domain:3*N_domain] =\
-        K.D_kappa(['x2', 'x2', 'y2', 'y2'], vars).detach().reshape(N_domain, N_domain)
+    # interior -- interior interactions (dd)
+    dd = dict(
+        x1 = torch.tile(X_domain[:, 0], (Nd, 1)).T.flatten().requires_grad_(True),
+        x2 = torch.tile(X_domain[:, 1], (Nd, 1)).T.flatten().requires_grad_(True),
+        y1 = torch.tile(X_domain[:, 0], (Nd, 1)).flatten().requires_grad_(True),
+        y2 = torch.tile(X_domain[:, 1], (Nd, 1)).flatten().requires_grad_(True))
     
-    # interior v.s. interior+boundary interactions
-    vars = dict(
-        x1 = torch.tile(Xd0, (N_domain + N_boundary, 1)).T.flatten().requires_grad_(True),
-        x2 = torch.tile(Xd1, (N_domain + N_boundary, 1)).T.flatten().requires_grad_(True),
-        y1 = torch.tile(Xdb0, (N_domain, 1)).flatten().requires_grad_(True),
-        y2 = torch.tile(Xdb1, (N_domain, 1)).flatten().requires_grad_(True))
-    Theta[:N_domain, 3*N_domain:] =\
-        K.D_kappa(['x1'], vars).detach().reshape(N_domain, N_domain + N_boundary)
-    Theta[N_domain:2*N_domain, 3*N_domain:] =\
-        K.D_kappa(['x2'], vars).detach().reshape(N_domain, N_domain + N_boundary)
-    Theta[2*N_domain:3*N_domain, 3*N_domain:] =\
-        K.D_kappa(['x2', 'x2'], vars).detach().reshape(N_domain, N_domain + N_boundary)
+    # interior v.s. interior+boundary interactions (ddb)
+    db = dict(
+        x1 = torch.tile(X_domain[:, 0], (Nd + Nb, 1)).T.flatten().requires_grad_(True),
+        x2 = torch.tile(X_domain[:, 1], (Nd + Nb, 1)).T.flatten().requires_grad_(True),
+        y1 = torch.tile(Xdb[:, 0], (Nd, 1)).flatten().requires_grad_(True),
+        y2 = torch.tile(Xdb[:, 1], (Nd, 1)).flatten().requires_grad_(True))
 
-    # interior+boudary -- interior+bpundary interactions
+    # interior+boudary -- interior+boundary interactions (dbdb)
     vars = dict(
-        x1 = torch.tile(Xdb0, (N_domain + N_boundary, 1)).T.flatten(),
-        x2 = torch.tile(Xdb1, (N_domain + N_boundary, 1)).T.flatten(),
-        y1 = torch.tile(Xdb0, (N_domain + N_boundary, 1)).flatten(),
-        y2 = torch.tile(Xdb1, (N_domain + N_boundary, 1)).flatten())
-    Theta[3*N_domain:, 3*N_domain:] =\
-        K.kappa(**vars).reshape(N_domain + N_boundary, N_domain + N_boundary)
-    
-    # Symmetrize
-    Theta = Theta + Theta.T
-    Theta[:N_domain, :N_domain] /= 2
-    Theta[N_domain:2*N_domain, N_domain:2*N_domain] /= 2
-    Theta[2*N_domain:3*N_domain, 2*N_domain:3*N_domain] /= 2
-    Theta[3*N_domain:, 3*N_domain:] /= 2
+        x1 = torch.tile(Xdb[:, 0], (Nd + Nb, 1)).T.flatten(),
+        x2 = torch.tile(Xdb[:, 1], (Nd + Nb, 1)).T.flatten(),
+        y1 = torch.tile(Xdb[:, 0], (Nd + Nb, 1)).flatten(),
+        y2 = torch.tile(Xdb[:, 1], (Nd + Nb, 1)).flatten())
+
+    if eqn == 'Burgers':
+        Theta = torch.zeros((4*Nd + Nb, 4*Nd + Nb), dtype=X_domain.dtype)
+        # interior v.s. interior
+        Theta[:Nd, :Nd] = K.D_kappa(['x1', 'y1'], dd).reshape(Nd, Nd)
+        Theta[:Nd, Nd:2*Nd] = K.D_kappa(['x1', 'y2'], dd).reshape(Nd, Nd)
+        Theta[:Nd, 2*Nd:3*Nd] = K.D_kappa(['x1', 'y2', 'y2'], dd).reshape(Nd, Nd)
+        Theta[Nd:2*Nd, Nd:2*Nd] = K.D_kappa(['x2', 'y2'], dd).reshape(Nd, Nd)
+        Theta[Nd:2*Nd, 2*Nd:3*Nd] = K.D_kappa(['x2', 'y2', 'y2'], dd).reshape(Nd, Nd)
+        Theta[2*Nd:3*Nd, 2*Nd:3*Nd] = K.D_kappa(['x2', 'x2', 'y2', 'y2'], dd).reshape(Nd, Nd)
+        # interior v.s. interior+boundary
+        Theta[:Nd, 3*Nd:] = K.D_kappa(['x1'], db).reshape(Nd, Nd + Nb)
+        Theta[Nd:2*Nd, 3*Nd:] = K.D_kappa(['x2'], db).reshape(Nd, Nd + Nb)
+        Theta[2*Nd:3*Nd, 3*Nd:] = K.D_kappa(['x2', 'x2'], db).reshape(Nd, Nd + Nb)
+        # interior+boundary v.s. interior+boundary
+        Theta[3*Nd:, 3*Nd:] = K.kappa(**vars).reshape(Nd + Nb, Nd + Nb)
+        # Symmetrize
+        Theta = (Theta + Theta.T).detach()
+        Theta[:Nd, :Nd] /= 2
+        Theta[Nd:2*Nd, Nd:2*Nd] /= 2
+        Theta[2*Nd:3*Nd, 2*Nd:3*Nd] /= 2
+        Theta[3*Nd:, 3*Nd:] /= 2
     return Theta
+
+def construct_Theta_test(X_test, X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
+    assert(eqn in SUPPORTED_EQUATIONS)
+    
+    Nt = X_test.shape[0]
+    Nd = X_domain.shape[0]
+    Nb = X_boundary.shape[0]
+
+    # interior + boundary points coordinates
+    Xdb = torch.cat([X_domain, X_boundary], dim=0)
+
+    # test v.s. interior
+    td = dict(
+        x1 = torch.tile(X_test[:, 0], (Nd, 1)).T.flatten().requires_grad_(True),
+        x2 = torch.tile(X_test[:, 1], (Nd, 1)).T.flatten().requires_grad_(True),
+        y1 = torch.tile(X_domain[:, 0], (Nt, 1)).flatten().requires_grad_(True),
+        y2 = torch.tile(X_domain[:, 1], (Nt, 1)).flatten().requires_grad_(True))
+    
+    # test v.s. interior + boundary
+    vars = dict(
+        x1 = torch.tile(X_test[:, 0], (Nd + Nb, 1)).T.flatten(),
+        x2 = torch.tile(X_test[:, 1], (Nd + Nb, 1)).T.flatten(),
+        y1 = torch.tile(Xdb[:, 0], (Nt, 1)).flatten(),
+        y2 = torch.tile(Xdb[:, 1], (Nt, 1)).flatten())
+    
+    if eqn == 'Burgers':
+        Theta = torch.zeros((Nt, 4*Nd + Nb), dtype=X_test.dtype)
+        Theta[:, :Nd] = K.D_kappa(['y1'], td).reshape(Nt, Nd)
+        Theta[:, Nd:2*Nd] = K.D_kappa(['y2'], td).reshape(Nt, Nd)
+        Theta[:, 2*Nd:3*Nd] = K.D_kappa(['y2', 'y2'], td).reshape(Nt, Nd)
+        Theta[:, 3*Nd:] = K.kappa(**vars).reshape(Nt, Nd + Nb)
+
+    return Theta.detach()
