@@ -18,6 +18,7 @@ class Burgers(object):
             Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=True)
         else:
             raise ValueError('sampled_type should be grid')
+        Xd += np.random.randn(*Xd.shape) * 1e-2
         self.X_domain = torch.from_numpy(Xd)
         self.X_boundary = torch.from_numpy(Xb)
         self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
