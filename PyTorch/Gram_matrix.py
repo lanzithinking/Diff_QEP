@@ -1,6 +1,6 @@
 import torch
 from kernels import Gaussian_kernel
-SUPPORTED_EQUATIONS = ['Burgers']
+SUPPORTED_EQUATIONS = ['Burgers', 'Eikonal']
 
 def Gram_matrix_assembly(X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
     assert(X_domain.dtype == X_boundary.dtype)
@@ -47,6 +47,32 @@ def Gram_matrix_assembly(X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
         Theta[:Nd, 3*Nd:] = K.D_kappa(['x1'], db).reshape(Nd, Nd + Nb)
         Theta[Nd:2*Nd, 3*Nd:] = K.D_kappa(['x2'], db).reshape(Nd, Nd + Nb)
         Theta[2*Nd:3*Nd, 3*Nd:] = K.D_kappa(['x2', 'x2'], db).reshape(Nd, Nd + Nb)
+        # interior+boundary v.s. interior+boundary
+        Theta[3*Nd:, 3*Nd:] = K.kappa(**vars).reshape(Nd + Nb, Nd + Nb)
+        # Symmetrize
+        Theta = (Theta + Theta.T).detach()
+        Theta[:Nd, :Nd] /= 2
+        Theta[Nd:2*Nd, Nd:2*Nd] /= 2
+        Theta[2*Nd:3*Nd, 2*Nd:3*Nd] /= 2
+        Theta[3*Nd:, 3*Nd:] /= 2
+    elif eqn == 'Eikonal':
+        Theta = torch.zeros((4*Nd + Nb, 4*Nd + Nb), dtype=X_domain.dtype)
+        # interior v.s. interior
+        Theta[:Nd,:Nd] = K.D_kappa(['x1', 'y1'], dd).reshape(Nd, Nd)
+        Theta[:Nd, Nd:2*Nd] = K.D_kappa(['x1', 'y2'], dd).reshape(Nd, Nd)
+        Theta[Nd:2*Nd, Nd:2*Nd] = K.D_kappa(['x2', 'y2'], dd).reshape(Nd, Nd)
+        Theta[2*Nd:3*Nd, 2*Nd:3*Nd] = (K.D_kappa(['x1', 'x1', 'y1', 'y1'], dd) +\
+                                    K.D_kappa(['x1', 'x1', 'y2', 'y2'], dd) +\
+                                    K.D_kappa(['x2', 'x2', 'y1', 'y1'], dd) +\
+                                    K.D_kappa(['x2', 'x2', 'y2', 'y2'], dd)).reshape(Nd, Nd)
+        Theta[2*Nd:3*Nd, :Nd] = (K.D_kappa(['x1', 'x1', 'y1'], dd) +\
+                                K.D_kappa(['x2', 'x2', 'y1'], dd)).reshape(Nd, Nd)
+        Theta[2*Nd:3*Nd, Nd:2*Nd] = (K.D_kappa(['x1', 'x1', 'y2'], dd) +\
+                                    K.D_kappa(['x2', 'x2', 'y2'], dd)).reshape(Nd, Nd)
+        # interior v.s. interior+boundary
+        Theta[:Nd, 3*Nd:] = K.D_kappa(['x1'], db).reshape(Nd, Nd + Nb)
+        Theta[Nd:2*Nd, 3*Nd:] = K.D_kappa(['x2'], db).reshape(Nd, Nd + Nb)
+        Theta[2*Nd:3*Nd, 3*Nd:] = (K.D_kappa(['x1', 'x1'], db) + K.D_kappa(['x2', 'x2'], db)).reshape(Nd, Nd + Nb)
         # interior+boundary v.s. interior+boundary
         Theta[3*Nd:, 3*Nd:] = K.kappa(**vars).reshape(Nd + Nb, Nd + Nb)
         # Symmetrize

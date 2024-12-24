@@ -17,13 +17,15 @@ class TestKernelMethods(unittest.TestCase):
         self.assertLess(np.square(diff).sum(), 1e-26)
 
     def test_Gram_matrix_assembly(self):
-        from sample_points import sampled_pts_grid
-        from Gram_matrix import Gram_matrix_assembly
-        domain, boundary = sampled_pts_grid(1000, 200, np.array([[0, 1], [-1, 1]]), time_dependent=True)
-        Theta = Gram_matrix_assembly(torch.from_numpy(domain), torch.from_numpy(boundary),
-                                    'Burgers', Gaussian_kernel(sigma=[0.3, 0.05]))
-        theta = np.load('data/Theta-Burgers.npy')   # Yifan Chen's result
-        diff = Theta.numpy() - theta
+        from PDEs import Eikonal
+        eikonal = Eikonal(0.1, 
+            bdy = lambda x1, x2: torch.zeros_like(x1+x2),
+            rhs = lambda x1, x2: torch.ones_like(x1+x2),
+            domain=np.array([[0, 1], [0, 1]]))
+        eikonal.sampled_pts(1000, 200, sampled_type='grid')
+        eikonal.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-5})
+        theta = np.load('data/Theta-Eikonal.npy')   # Yifan Chen's result
+        diff = eikonal.Theta.numpy() - theta
         self.assertLess(np.abs(diff).sum(), 1e-5)
         self.assertLess(np.square(diff).sum(), 1e-15)
 
@@ -35,14 +37,24 @@ class TestKernelMethods(unittest.TestCase):
             domain = np.array([[0, 1], [-1, 1]]))
         burgers.sampled_pts(1000, 200, sampled_type = 'random')
         burgers.Gram_matrix(Gaussian_kernel(sigma=[0.3, 0.05]), {'t': 'adaptive', 'v': 1e-5})
-        burgers.Gram_Cholesky()
-        burgers.GN_method(max_iter=8, initial_sol=torch.from_numpy(np.load('data/init_sol.npy')))
-        solution = np.load('data/solution-Burgers.npy') # Yifan Chen's result
-        diff = burgers.solution.numpy() - solution
-        # self.assertLess(np.abs(diff).mean(), 1e-3)
-        # self.assertLess(np.square(diff).mean(), 1e-5)
+        burgers.GN_method(max_iter=8, initial_sol='rdm')
         burgers.test(torch.cartesian_prod(torch.linspace(0, 1, 41), torch.linspace(-1, 1, 81)))
         burgers.plot_solution().write_html('Burgers.html')
+
+    def test_Eikonal(self):
+        from PDEs import Eikonal
+        eikonal = Eikonal(0.1, 
+            bdy = lambda x1, x2: torch.zeros_like(x1+x2),
+            rhs = lambda x1, x2: torch.ones_like(x1+x2),
+            domain=np.array([[0, 1], [0, 1]]))
+        eikonal.sampled_pts(1000, 200, sampled_type='grid')
+        eikonal.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-5})
+        eikonal.GN_method(max_iter=8, initial_sol='zero')
+        eikonal.plot_solution().write_html('Eikonal.html')
+        diff = eikonal.solution.numpy() - np.load('data/solution-Eikonal.npy')
+        self.assertLess(np.abs(diff).sum(), 1e-6)
+        self.assertLess(np.square(diff).sum(), 1e-17)
+        
 
 if __name__ == '__main__':
     unittest.main()

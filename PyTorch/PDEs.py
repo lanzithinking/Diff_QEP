@@ -4,27 +4,14 @@ import numpy as np
 import torch, warnings
 
 
-class Burgers(object):
-    # u_t+ \alpha u u_x-\nu u_{xx}=0, domain (t,x) in [0,1]*[-1,1] 
-    def __init__(self, alpha=1.0, nu=0.2, bdy=None, rhs=None, domain=np.array([[0, 1], [-1, 1]])):
-        self.alpha = alpha
-        self.nu = nu
-        self.bdy = bdy
-        self.rhs = rhs
-        self.domain = domain
-
-    def sampled_pts(self, N_domain, N_boundary, sampled_type='random'):
-        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=True)
-        if sampled_type == 'random':
-            Xd += np.random.randn(*Xd.shape) * 1e-2
-        elif sampled_type == 'grid':
-            warnings.warn('Grid points for Burgers equation may give wrong solution', UserWarning)
-        else:
-            raise ValueError('sampled_type should be grid or random')
-        self.X_domain = torch.from_numpy(Xd)
-        self.X_boundary = torch.from_numpy(Xb)
-        self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
-        self.bdy_g = self.bdy(self.X_boundary[:,0], self.X_boundary[:,1])
+class PDEs(object):
+    X_domain = None
+    X_boundary = None
+    rhs_f = None
+    bdy_g = None
+    rhs = None
+    bdy = None
+    kernel = None
 
     def Gram_matrix(self, K, nugget):
         self.kernel = K
@@ -49,11 +36,67 @@ class Burgers(object):
         else:
             raise ValueError('nugget type should be adaptive, identity or none')
 
-    def Gram_Cholesky(self):
         try:
             self.L = torch.linalg.cholesky(self.Theta)
         except:
             raise ValueError('Cholesky factorization failed: maybe nugget is too small!')
+
+    def loss(self, z):
+        raise NotImplementedError('loss function should be defined in subclass')
+
+    def grad_loss(self, z):
+        return torch.autograd.grad(self.loss(z), z, create_graph=True, only_inputs=True, )[0]
+
+    def Hessian_GN(self, z):
+        raise NotImplementedError('Hessian_GN function should be defined in subclass')
+
+    def GN_method(self, max_iter=10, step_size=1, initial_sol='rdm', print_hist=True):
+        if initial_sol == 'rdm':
+            self.solution = torch.randn(3*self.X_domain.shape[0], dtype=self.Theta.dtype).requires_grad_(True)
+        elif initial_sol == 'zero':
+            self.solution = torch.zeros(3*self.X_domain.shape[0], dtype=self.Theta.dtype).requires_grad_(True)
+        else:
+            self.solution = initial_sol.requires_grad_(True)
+        self.loss_hist = [ self.loss(self.solution) ]   # initial loss
+        if torch.isnan(self.loss_hist[0]):
+            raise ValueError('Loss is nan: maybe nugget is too small!')
+        if print_hist:
+            print(f'iter = 0\tLoss = {self.loss_hist[-1].item()}')  # print out history
+        for iter in range(1, max_iter+1):
+            temp = torch.linalg.solve(self.Hessian_GN(self.solution), self.grad_loss(self.solution))
+            self.solution = self.solution - step_size * temp    # not in-place due to requires_grad=True
+            self.loss_hist.append(self.loss(self.solution))
+            if torch.isnan(self.loss_hist[-1]):
+                raise ValueError('Loss is nan: maybe nugget is too small!')
+            if print_hist:
+                print(f'iter = {iter}\tLoss = {self.loss_hist[-1].item()}')
+        self.extract_solution()
+
+    def extract_solution(self):
+        raise NotImplementedError('extract_solution function should be defined in subclass')
+
+class Burgers(PDEs):
+    # u_t+ \alpha u u_x-\nu u_{xx}=0, domain (t,x) in [0,1]*[-1,1] 
+    def __init__(self, alpha=1.0, nu=0.2, bdy=None, rhs=None, domain=np.array([[0, 1], [-1, 1]])):
+        self.alpha = alpha
+        self.nu = nu
+        self.bdy = bdy
+        self.rhs = rhs
+        self.domain = domain
+
+    def sampled_pts(self, N_domain, N_boundary, sampled_type='random'):
+        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=True)
+        if sampled_type == 'random':
+            Xd += np.random.randn(*Xd.shape) * 1e-2
+        elif sampled_type == 'grid':
+            warnings.warn('Grid points for Burgers equation may give wrong solution', UserWarning)
+        else:
+            raise ValueError('sampled_type should be grid or random')
+        self.X_domain = torch.from_numpy(Xd)
+        self.X_boundary = torch.from_numpy(Xb)
+        self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
+        self.bdy_g = self.bdy(self.X_boundary[:,0], self.X_boundary[:,1])
+
 
     def loss(self, z):
         # z of size 3*N_domain
@@ -69,9 +112,7 @@ class Burgers(object):
         r = torch.linalg.solve(self.L, vv).pow(2).sum()
         q = 2
         return (1-q/2) * vv.shape[0] * torch.log(r) + r.pow(q/2)
-    
-    def grad_loss(self, z):
-        return torch.autograd.grad(self.loss(z), z, create_graph=True, only_inputs=True, )[0]
+
 
     def Hessian_GN(self, z):
         N_domain = self.X_domain.shape[0]
@@ -87,24 +128,7 @@ class Burgers(object):
         ss = torch.linalg.solve(self.L, mtx)
         return 2 * ss.T @ ss
 
-
-    def GN_method(self, max_iter=10, step_size=1, initial_sol='rdm', print_hist=True):
-        if initial_sol == 'rdm':
-            self.solution = None # torch.randn(0.0, 1.0, (3*self.N_domain))
-        self.solution = initial_sol.requires_grad_(True)
-        self.loss_hist = [ self.loss(self.solution) ]   # initial loss
-        if torch.isnan(self.loss_hist[0]):
-            raise ValueError('Loss is nan: maybe nugget is too small!')
-        if print_hist:
-            print(f'iter = 0\tLoss = {self.loss_hist[-1].item()}')  # print out history
-        for iter in range(1, max_iter+1):
-            temp = torch.linalg.solve(self.Hessian_GN(self.solution), self.grad_loss(self.solution))
-            self.solution = self.solution - step_size * temp    # not in-place due to requires_grad=True
-            self.loss_hist.append(self.loss(self.solution))
-            if torch.isnan(self.loss_hist[-1]):
-                raise ValueError('Loss is nan: maybe nugget is too small!')
-            if print_hist:
-                print(f'iter = {iter}\tLoss = {self.loss_hist[-1].item()}')
+    def extract_solution(self):
         N_domain = self.X_domain.shape[0]
         v0 = self.solution[:N_domain]
         v2 = self.solution[N_domain:2*N_domain]
@@ -140,3 +164,80 @@ class Burgers(object):
                             z=self.solution[4*N_domain:],
                             name='boundary', mode='markers', marker=dict(size=3))],
             layout=dict(scene=dict(xaxis=dict(range=[-1,1]), yaxis=dict(title='t', range=[0,1]))))
+    
+
+class Eikonal(PDEs):
+    def __init__(self, eps:float, bdy=None, rhs=None, domain=np.array([[0, 1], [0, 1]])):
+        self.eps = eps
+        self.bdy = bdy
+        self.rhs = rhs
+        self.domain = domain
+
+    def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
+        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=False)
+        if sampled_type == 'random':
+            Xd += np.random.randn(*Xd.shape) * 1e-2
+        elif sampled_type == 'grid':
+            pass
+        else:
+            raise ValueError('sampled_type should be grid or random')
+        self.X_domain = torch.from_numpy(Xd)
+        self.X_boundary = torch.from_numpy(Xb)
+        self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
+        self.bdy_g = self.bdy(self.X_boundary[:,0], self.X_boundary[:,1])
+
+    def loss(self, z):
+        Nd = self.X_domain.shape[0]
+        v0 = z[:Nd]
+        v1 = z[Nd:2*Nd]
+        v2 = z[2*Nd:]
+        v3 = (v1**2 + v2**2 - self.rhs_f**2) / self.eps
+
+        vv = torch.cat((v1, v2, v3, v0, self.bdy_g))
+        zz = torch.linalg.solve(self.L, vv)
+        return zz.pow(2).sum()
+    
+    def GN_loss(self, z, z_old):
+        Nd = self.X_domain.shape[0]
+        w1 = z_old[Nd:2*Nd]
+        w2 = z_old[2*Nd:]
+
+        v0 = z[:Nd]
+        v1 = z[Nd:2*Nd]
+        v2 = z[2*Nd:]
+        v3 = (2*v1*w1 + 2*v2*w2 - self.rhs_f**2) / self.eps
+
+        vv = torch.cat((v1, v2, v3, v0, self.bdy_g))
+        zz = torch.linalg.solve(self.L, vv)
+        return zz.pow(2).sum()
+
+    def Hessian_GN(self, z):
+        return torch.autograd.functional.hessian(lambda z: self.GN_loss(z, z.detach()), z)
+    
+    def extract_solution(self):
+        Nd = self.X_domain.shape[0]
+        v0 = self.solution[:Nd]
+        v1 = self.solution[Nd:2*Nd]
+        v2 = self.solution[2*Nd:]
+        v3 = (v1**2 + v2**2 - self.rhs_f**2) / self.eps
+        self.sol_sampled_pts = v0
+        self.solution = torch.cat((v1, v2, v3, v0, self.bdy_g), axis=0).detach()
+
+    def plot_solution(self):
+        Nd = self.X_domain.shape[0]
+        x = self.X_domain.T[0]
+        y = self.X_domain.T[1]
+        u_x = self.solution[:Nd]
+        u_y = self.solution[Nd:2*Nd]
+        u = self.solution[3*Nd:4*Nd]
+        residual = self.solution[2*Nd:3*Nd]
+        # PDE: -|\nabla u|^2 = f + eps* \Delta u
+        import plotly.graph_objects as go
+        return go.Figure(data=[
+                go.Scatter3d(x=x, y=y, z=u, name='u', mode='markers', marker=dict(size=3)),
+                go.Scatter3d(x=x, y=y, z=u_x, name='u_x', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=x, y=y, z=u_y, name='u_y', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=x, y=y, z=residual, name='residual', mode='markers', marker=dict(size=2)),
+                go.Scatter3d(x=self.X_boundary.T[0], y=self.X_boundary.T[1], z=self.solution[4*Nd:],
+                            name='boundary', mode='markers', marker=dict(size=3))],
+            layout=dict(scene=dict(xaxis=dict(range=[0,1]), yaxis=dict(range=[0,1]))))
