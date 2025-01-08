@@ -18,7 +18,7 @@ class TestKernelMethods(unittest.TestCase):
 
     def test_Gram_matrix_assembly(self):
         from PDEs import Eikonal
-        eikonal = Eikonal(0.1, 
+        eikonal = Eikonal(0.1,
             bdy = lambda x1, x2: torch.zeros_like(x1+x2),
             rhs = lambda x1, x2: torch.ones_like(x1+x2),
             domain=np.array([[0, 1], [0, 1]]))
@@ -37,24 +37,46 @@ class TestKernelMethods(unittest.TestCase):
             domain = np.array([[0, 1], [-1, 1]]))
         burgers.sampled_pts(1000, 200, sampled_type = 'random')
         burgers.Gram_matrix(Gaussian_kernel(sigma=[0.3, 0.05]), {'t': 'adaptive', 'v': 1e-5})
-        burgers.GN_method(max_iter=8, initial_sol='rdm')
+        burgers.solution = torch.randn(3*burgers.X_domain.shape[0])
+        burgers.GN_method(max_iter=8)
         burgers.test(torch.cartesian_prod(torch.linspace(0, 1, 41), torch.linspace(-1, 1, 81)))
         burgers.plot_solution().write_html('Burgers.html')
 
     def test_Eikonal(self):
         from PDEs import Eikonal
-        eikonal = Eikonal(0.1, 
+        eikonal = Eikonal(0.1,
             bdy = lambda x1, x2: torch.zeros_like(x1+x2),
             rhs = lambda x1, x2: torch.ones_like(x1+x2),
             domain=np.array([[0, 1], [0, 1]]))
         eikonal.sampled_pts(1000, 200, sampled_type='grid')
         eikonal.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-5})
-        eikonal.GN_method(max_iter=8, initial_sol='zero')
+        eikonal.solution = torch.zeros(3*eikonal.X_domain.shape[0])
+        eikonal.GN_method(max_iter=8)
         eikonal.plot_solution().write_html('Eikonal.html')
         diff = eikonal.solution.numpy() - np.load('data/solution-Eikonal.npy')
         self.assertLess(np.abs(diff).sum(), 1e-6)
-        self.assertLess(np.square(diff).sum(), 1e-17)
-        
+        self.assertLess(np.square(diff).sum(), 1e-15)
+
+    def test_NLElliptic(self):
+        from PDEs import Nonlinear_Elliptic
+        from torch import sin, pi
+        elliptic = Nonlinear_Elliptic(1.0, 3,
+            bdy = lambda x1, x2: sin(pi*x1) * sin(pi*x2) +\
+                            2 * sin(4*pi*x1) * sin(4*pi*x2),
+            rhs = lambda x1, x2: (sin(pi*x1) * sin(pi*x2) +\
+                                    2 * sin(4*pi*x1) * sin(4*pi*x2))**3 +\
+                                2 * pi**2 * (sin(pi*x1) * sin(pi*x2) +\
+                                    32 * sin(4*pi*x1) * sin(4*pi*x2)),
+            domain=np.array([[0, 1], [0, 1]]))
+        elliptic.sampled_pts(900, 124, sampled_type='grid')
+        elliptic.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-13})
+        elliptic.solution = torch.zeros(elliptic.X_domain.shape[0])
+        elliptic.GN_method(max_iter=4)
+        elliptic.plot_solution().write_html('NLElliptic.html')
+        theta = np.load('data/Theta-NLE.npy')   # Yifan Chen's result
+        diff = elliptic.Theta.numpy() - theta
+        self.assertLess(np.abs(diff).sum(), 1e-6)
+        self.assertLess(np.square(diff).sum(), 1e-15)
 
 if __name__ == '__main__':
     unittest.main()

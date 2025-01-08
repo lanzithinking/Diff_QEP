@@ -1,6 +1,6 @@
 import torch
 from kernels import Gaussian_kernel
-SUPPORTED_EQUATIONS = ['Burgers', 'Eikonal']
+SUPPORTED_EQUATIONS = ['Burgers', 'Eikonal', 'Nonlinear_Elliptic']
 
 def Gram_matrix_assembly(X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
     assert(X_domain.dtype == X_boundary.dtype)
@@ -34,7 +34,22 @@ def Gram_matrix_assembly(X_domain, X_boundary, eqn:str, K:Gaussian_kernel):
         y1 = torch.tile(Xdb[:, 0], (Nd + Nb, 1)).flatten(),
         y2 = torch.tile(Xdb[:, 1], (Nd + Nb, 1)).flatten())
 
-    if eqn == 'Burgers':
+    if eqn == 'Nonlinear_Elliptic':
+        Theta = torch.zeros((2*Nd + Nb, 2*Nd + Nb), dtype=X_domain.dtype)
+        # interior v.s. interior (Laplace)
+        Theta[:Nd, :Nd] = (K.D_kappa(['x1', 'x1', 'y1', 'y1'], dd) +\
+                            K.D_kappa(['x1', 'x1', 'y2', 'y2'], dd) +\
+                            K.D_kappa(['x2', 'x2', 'y1', 'y1'], dd) +\
+                            K.D_kappa(['x2', 'x2', 'y2', 'y2'], dd)).reshape(Nd, Nd)
+        # interior+boundary v.s. interior+boundary
+        Theta[Nd:, Nd:] = K.kappa(**vars).reshape(Nd + Nb, Nd + Nb)
+        # interior v.s. interior+boundary
+        Theta[:Nd, Nd:] = (K.D_kappa(['x1', 'x1'], db) + K.D_kappa(['x2', 'x2'], db)).reshape(Nd, Nd + Nb)
+        # Symmetrize
+        Theta = (Theta + Theta.T).detach()
+        Theta[:Nd, :Nd] /= 2
+        Theta[Nd:, Nd:] /= 2
+    elif eqn == 'Burgers':
         Theta = torch.zeros((4*Nd + Nb, 4*Nd + Nb), dtype=X_domain.dtype)
         # interior v.s. interior
         Theta[:Nd, :Nd] = K.D_kappa(['x1', 'y1'], dd).reshape(Nd, Nd)

@@ -50,13 +50,8 @@ class PDEs(object):
     def Hessian_GN(self, z):
         raise NotImplementedError('Hessian_GN function should be defined in subclass')
 
-    def GN_method(self, max_iter=10, step_size=1, initial_sol='rdm', print_hist=True):
-        if initial_sol == 'rdm':
-            self.solution = torch.randn(3*self.X_domain.shape[0], dtype=self.Theta.dtype).requires_grad_(True)
-        elif initial_sol == 'zero':
-            self.solution = torch.zeros(3*self.X_domain.shape[0], dtype=self.Theta.dtype).requires_grad_(True)
-        else:
-            self.solution = initial_sol.requires_grad_(True)
+    def GN_method(self, max_iter=10, step_size=1, print_hist=True):
+        self.solution = self.solution.to(self.Theta.dtype).requires_grad_(True)
         self.loss_hist = [ self.loss(self.solution) ]   # initial loss
         if torch.isnan(self.loss_hist[0]):
             raise ValueError('Loss is nan: maybe nugget is too small!')
@@ -75,8 +70,80 @@ class PDEs(object):
     def extract_solution(self):
         raise NotImplementedError('extract_solution function should be defined in subclass')
 
+class Nonlinear_Elliptic(PDEs):
+    def __init__(self, alpha=1.0, m=3, bdy=None, rhs=None, domain=np.array([[0, 1], [0, 1]])):
+        self.alpha = alpha
+        self.m = m
+        self.bdy = bdy
+        self.rhs = rhs
+        self.domain = domain
+
+    def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
+        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=False)
+        if sampled_type == 'random':
+            Xd += np.random.randn(*Xd.shape) * 1e-2
+        elif sampled_type == 'grid':
+            pass
+        else:
+            raise ValueError('sampled_type should be grid or random')
+        self.X_domain = torch.from_numpy(Xd)
+        self.X_boundary = torch.from_numpy(Xb)
+        self.rhs_f = self.rhs(self.X_domain[:,0], self.X_domain[:,1])
+        self.bdy_g = self.bdy(self.X_boundary[:,0], self.X_boundary[:,1])
+
+    def Gram_matrix(self, K, nugget):
+        self.kernel = K
+        Theta = Gram_matrix_assembly(self.X_domain, self.X_boundary, self.__class__.__name__, self.kernel)
+        N_domain = self.X_domain.shape[0]
+        if nugget['t'] == 'adaptive':
+            # calculate trace
+            trace1 = torch.trace(Theta[:N_domain, :N_domain])
+            trace2 = torch.trace(Theta[N_domain:, N_domain:])
+            ratio = trace1 / trace2
+            self.Theta = Theta + nugget['v'] * torch.diag(torch.cat((
+                ratio * torch.ones(N_domain),
+                torch.ones(N_domain + self.X_boundary.shape[0]))))
+        elif nugget['t'] == 'identity':
+            self.Theta = Theta + nugget['v'] * torch.eye(Theta.shape[0])
+        elif nugget['t'] == 'none':
+            self.Theta = Theta
+        else:
+            raise ValueError('nugget type should be adaptive, identity or none')
+
+        try:
+            self.L = torch.linalg.cholesky(self.Theta)
+        except:
+            raise ValueError('Cholesky factorization failed: maybe nugget is too small!')
+
+    def loss(self, z):
+        zz = torch.cat((self.alpha * z.pow(self.m) - self.rhs_f, z, self.bdy_g))
+        return torch.linalg.solve(self.L, zz).pow(2).sum()
+
+    def GN_loss(self, z, z_old):
+        zz = torch.cat((self.alpha * self.m * z_old.pow(self.m-1) * (z - z_old), z, self.bdy_g))
+        return torch.linalg.solve(self.L, zz).pow(2).sum()
+
+    def Hessian_GN(self, z):
+        return torch.autograd.functional.hessian(lambda z: self.GN_loss(z, z.detach()), z)
+
+    def extract_solution(self):
+        self.solution = torch.cat((self.alpha*self.solution.pow(self.m) - self.rhs_f, self.solution, self.bdy_g),
+                                    axis=0).detach()
+
+    def plot_solution(self):
+        Nd = self.X_domain.shape[0]
+        x = self.X_domain.T[0]
+        y = self.X_domain.T[1]
+        u = self.solution[Nd:2*Nd]
+        import plotly.graph_objects as go
+        return go.Figure(data=[
+                go.Scatter3d(x=x, y=y, z=u, name='u', mode='markers', marker=dict(size=3)),
+                go.Scatter3d(x=self.X_boundary.T[0], y=self.X_boundary.T[1], z=self.solution[2*Nd:],
+                            name='boundary', mode='markers', marker=dict(size=3))],
+            layout=dict(scene=dict(xaxis=dict(range=[0,1]), yaxis=dict(range=[0,1]))))
+
 class Burgers(PDEs):
-    # u_t+ \alpha u u_x-\nu u_{xx}=0, domain (t,x) in [0,1]*[-1,1] 
+    # u_t+ \alpha u u_x-\nu u_{xx}=0, domain (t,x) in [0,1]*[-1,1]
     def __init__(self, alpha=1.0, nu=0.2, bdy=None, rhs=None, domain=np.array([[0, 1], [-1, 1]])):
         self.alpha = alpha
         self.nu = nu
@@ -164,7 +231,7 @@ class Burgers(PDEs):
                             z=self.solution[4*N_domain:],
                             name='boundary', mode='markers', marker=dict(size=3))],
             layout=dict(scene=dict(xaxis=dict(range=[-1,1]), yaxis=dict(title='t', range=[0,1]))))
-    
+
 
 class Eikonal(PDEs):
     def __init__(self, eps:float, bdy=None, rhs=None, domain=np.array([[0, 1], [0, 1]])):
@@ -196,7 +263,7 @@ class Eikonal(PDEs):
         vv = torch.cat((v1, v2, v3, v0, self.bdy_g))
         zz = torch.linalg.solve(self.L, vv)
         return zz.pow(2).sum()
-    
+
     def GN_loss(self, z, z_old):
         Nd = self.X_domain.shape[0]
         w1 = z_old[Nd:2*Nd]
@@ -213,7 +280,7 @@ class Eikonal(PDEs):
 
     def Hessian_GN(self, z):
         return torch.autograd.functional.hessian(lambda z: self.GN_loss(z, z.detach()), z)
-    
+
     def extract_solution(self):
         Nd = self.X_domain.shape[0]
         v0 = self.solution[:Nd]
