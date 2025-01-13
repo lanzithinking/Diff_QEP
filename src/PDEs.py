@@ -2,6 +2,7 @@ from Gram_matrix import Gram_matrix_assembly, construct_Theta_test
 from sample_points import sampled_pts_grid
 import numpy as np
 import torch, warnings
+from sys import stderr
 
 
 class PDEs(object):
@@ -50,30 +51,26 @@ class PDEs(object):
     def Hessian_GN(self, z):
         raise NotImplementedError('Hessian_GN function should be defined in subclass')
 
+    def _log_message(self):
+        if torch.isnan(self.loss_hist[-1]):
+            raise ValueError('Loss is nan: maybe nugget is too small!')
+        return f'iter = {len(self.loss_hist)-1}\tLoss = {self.loss_hist[-1].item()}\n'
+
     def GN_method(self, max_iter=10, step_size=1, print_hist=True):
         self.solution = self.solution.to(self.Theta.dtype).requires_grad_(True)
         self.loss_hist = [ self.loss(self.solution) ]   # initial loss
-        if torch.isnan(self.loss_hist[0]):
-            raise ValueError('Loss is nan: maybe nugget is too small!')
-        if print_hist:
-            print(f'iter = 0\tLoss = {self.loss_hist[-1].item()}')  # print out history
-        for iter in range(1, max_iter+1):
+        stderr.write(self._log_message()) if print_hist else None
+        for _ in range(max_iter):
             temp = torch.linalg.solve(self.Hessian_GN(self.solution), self.grad_loss(self.solution))
             self.solution = self.solution - step_size * temp    # not in-place due to requires_grad=True
             self.loss_hist.append(self.loss(self.solution))
-            if torch.isnan(self.loss_hist[-1]):
-                raise ValueError('Loss is nan: maybe nugget is too small!')
-            if print_hist:
-                print(f'iter = {iter}\tLoss = {self.loss_hist[-1].item()}')
+            stderr.write(self._log_message()) if print_hist else None
         self.extract_solution()
 
     def BFGS_method(self, max_iter=10, step_size=1, print_hist=True):
         self.solution = self.solution.to(self.Theta.dtype).requires_grad_(True)
         self.loss_hist = [ self.loss(self.solution) ]   # initial loss
-        if torch.isnan(self.loss_hist[0]):
-            raise ValueError('Loss is nan: maybe nugget is too small!')
-        if print_hist:
-            print(f'iter = 0\tLoss = {self.loss_hist[-1].item()}')  # print out history
+        stderr.write(self._log_message()) if print_hist else None
         self.optimizer = torch.optim.LBFGS([self.solution], lr=step_size,
             history_size=20, max_iter=max_iter, line_search_fn='strong_wolfe')
         self.optimizer.step(lambda: self.closure(print_hist))
@@ -81,10 +78,10 @@ class PDEs(object):
 
     def closure(self, print_hist):
         self.optimizer.zero_grad()
+        self.loss_hist[-1].detach()
         self.loss_hist.append(self.loss(self.solution))
         self.loss_hist[-1].backward()
-        if print_hist:
-            print(f'iter = {len(self.loss_hist)-1}\tLoss = {self.loss_hist[-1].item()}')
+        stderr.write(self._log_message()) if print_hist else None
         return self.loss_hist[-1]
 
     def extract_solution(self):
