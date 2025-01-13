@@ -67,6 +67,26 @@ class PDEs(object):
                 print(f'iter = {iter}\tLoss = {self.loss_hist[-1].item()}')
         self.extract_solution()
 
+    def BFGS_method(self, max_iter=10, step_size=1, print_hist=True):
+        self.solution = self.solution.to(self.Theta.dtype).requires_grad_(True)
+        self.loss_hist = [ self.loss(self.solution) ]   # initial loss
+        if torch.isnan(self.loss_hist[0]):
+            raise ValueError('Loss is nan: maybe nugget is too small!')
+        if print_hist:
+            print(f'iter = 0\tLoss = {self.loss_hist[-1].item()}')  # print out history
+        self.optimizer = torch.optim.LBFGS([self.solution], lr=step_size,
+            history_size=20, max_iter=max_iter, line_search_fn='strong_wolfe')
+        self.optimizer.step(lambda: self.closure(print_hist))
+        self.extract_solution()
+
+    def closure(self, print_hist):
+        self.optimizer.zero_grad()
+        self.loss_hist.append(self.loss(self.solution))
+        self.loss_hist[-1].backward()
+        if print_hist:
+            print(f'iter = {len(self.loss_hist)-1}\tLoss = {self.loss_hist[-1].item()}')
+        return self.loss_hist[-1]
+
     def extract_solution(self):
         raise NotImplementedError('extract_solution function should be defined in subclass')
 
