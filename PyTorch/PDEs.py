@@ -137,7 +137,8 @@ class Nonlinear_Elliptic(PDEs):
 
     def loss(self, z):
         zz = torch.cat((self.alpha * z.pow(self.m) - self.rhs_f, z, self.bdy_g))
-        return torch.linalg.solve(self.L, zz).pow(2).sum()
+        r = torch.linalg.solve(self.L, zz).pow(2).sum()
+        return (1-self.qEP/2) * zz.shape[0] * torch.log(r) + r.pow(self.qEP/2)
 
     def GN_loss(self, z, z_old):
         zz = torch.cat((self.alpha * self.m * z_old.pow(self.m-1) * (z - z_old), z, self.bdy_g))
@@ -197,8 +198,7 @@ class Burgers(PDEs):
                         v0, # u
                         self.bdy_g))
         r = torch.linalg.solve(self.L, vv).pow(2).sum()
-        q = 2
-        return (1-q/2) * vv.shape[0] * torch.log(r) + r.pow(q/2)
+        return (1-self.qEP/2) * vv.shape[0] * torch.log(r) + r.pow(self.qEP/2)
 
 
     def Hessian_GN(self, z):
@@ -282,7 +282,8 @@ class Eikonal(PDEs):
 
         vv = torch.cat((v1, v2, v3, v0, self.bdy_g))
         zz = torch.linalg.solve(self.L, vv)
-        return zz.pow(2).sum()
+        r = zz.pow(2).sum()
+        return (1-self.qEP/2) * zz.shape[0] * torch.log(r) + r.pow(self.qEP/2)
 
     def GN_loss(self, z, z_old):
         Nd = self.X_domain.shape[0]

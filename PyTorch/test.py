@@ -35,6 +35,7 @@ class TestKernelMethods(unittest.TestCase):
             bdy = lambda x1, x2: -torch.sin(torch.pi*x2) * (x1==0),
             rhs = lambda x1, x2: 0 * (x1 + x2),
             domain = np.array([[0, 1], [-1, 1]]))
+        burgers.qEP = 2     # GP
         burgers.sampled_pts(1000, 200, sampled_type = 'random')
         burgers.Gram_matrix(Gaussian_kernel(sigma=[0.3, 0.05]), {'t': 'adaptive', 'v': 1e-5})
         burgers.solution = torch.randn(3*burgers.X_domain.shape[0])
@@ -48,6 +49,7 @@ class TestKernelMethods(unittest.TestCase):
             bdy = lambda x1, x2: torch.zeros_like(x1+x2),
             rhs = lambda x1, x2: torch.ones_like(x1+x2),
             domain=np.array([[0, 1], [0, 1]]))
+        eikonal.qEP = 2     # GP
         eikonal.sampled_pts(1000, 200, sampled_type='grid')
         eikonal.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-5})
         eikonal.solution = torch.zeros(3*eikonal.X_domain.shape[0])
@@ -68,6 +70,7 @@ class TestKernelMethods(unittest.TestCase):
                                 2 * pi**2 * (sin(pi*x1) * sin(pi*x2) +\
                                     32 * sin(4*pi*x1) * sin(4*pi*x2)),
             domain=np.array([[0, 1], [0, 1]]))
+        elliptic.qEP = 2     # GP
         elliptic.sampled_pts(900, 124, sampled_type='grid')
         elliptic.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-13})
         elliptic.solution = torch.zeros(elliptic.X_domain.shape[0])
