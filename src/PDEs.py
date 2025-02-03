@@ -57,12 +57,13 @@ class PDEs(object):
         return f'iter = {len(self.loss_hist)-1}\tLoss = {self.loss_hist[-1].item()}\n'
 
     def GN_method(self, max_iter=10, step_size=1, print_hist=True):
-        self.solution = self.solution.to(self.Theta.dtype).requires_grad_(True)
+        self.solution = self.solution.to(self.Theta.dtype)
         self.loss_hist = [ self.loss(self.solution) ]   # initial loss
         stderr.write(self._log_message()) if print_hist else None
         for _ in range(max_iter):
+            self.solution.requires_grad_(True)
             temp = torch.linalg.solve(self.Hessian_GN(self.solution), self.grad_loss(self.solution))
-            self.solution = self.solution - step_size * temp    # not in-place due to requires_grad=True
+            self.solution = (self.solution - step_size * temp).detach()  # not in-place due to requires_grad=True
             self.loss_hist.append(self.loss(self.solution))
             stderr.write(self._log_message()) if print_hist else None
         self.extract_solution()
@@ -136,6 +137,18 @@ class Nonlinear_Elliptic(PDEs):
         zz = torch.cat((self.alpha * z.pow(self.m) - self.rhs_f, z, self.bdy_g))
         r = torch.linalg.solve(self.L, zz).pow(2).sum()
         return (1-self.qEP/2) * zz.shape[0] * torch.log(r) + r.pow(self.qEP/2)
+    
+    def loss_relaxed(self, z, pen_lambda):
+        Nd = self.X_domain.shape[0]
+        v, w = z[:Nd], z[Nd:]
+        zz = torch.cat([z, self.bdy_g])
+        ss1 = torch.linalg.solve(self.L, zz)
+        ss2 = -v + self.alpha * w.pow(self.m) - self.rhs_f  # PDE residual
+        r1, r2 = ss1.pow(2).sum(), ss2.pow(2).sum()
+        r1 = (1-self.qEP/2) * zz.shape[0] * torch.log(r1) + r1.pow(self.qEP/2)
+        # r2 = (1-self.qEP/2) * zz.shape[0] * torch.log(r2) + r2.pow(self.qEP/2)
+        stderr.write(f'r1 = {r1.item()}\tr2 = {r2.item()}\n')
+        return r1 + r2 / pen_lambda
 
     def GN_loss(self, z, z_old):
         zz = torch.cat((self.alpha * self.m * z_old.pow(self.m-1) * (z - z_old), z, self.bdy_g))
@@ -153,9 +166,13 @@ class Nonlinear_Elliptic(PDEs):
         x = self.X_domain.T[0]
         y = self.X_domain.T[1]
         u = self.solution[Nd:2*Nd]
+        np.save(f'data/NLE-q={self.qEP}.npy', u.numpy())
+        exact = self.bdy(self.X_domain[:,0], self.X_domain[:,1])
+        stderr.write(f'Error = {torch.linalg.norm(u-exact).item()}\n')
         import plotly.graph_objects as go
         return go.Figure(data=[
                 go.Scatter3d(x=x, y=y, z=u, name='u', mode='markers', marker=dict(size=3)),
+                go.Scatter3d(x=x, y=y, z=exact, name='exact', mode='markers', marker=dict(size=3)),
                 go.Scatter3d(x=self.X_boundary.T[0], y=self.X_boundary.T[1], z=self.solution[2*Nd:],
                             name='boundary', mode='markers', marker=dict(size=3))],
             layout=dict(scene=dict(xaxis=dict(range=[0,1]), yaxis=dict(range=[0,1]))))
@@ -189,7 +206,7 @@ class Burgers(PDEs):
         v0 = z[:N_domain]
         v2 = z[N_domain:2*N_domain]
         v3 = z[2*N_domain:]
-        vv = torch.cat((self.nu*v3+self.rhs_f-self.alpha*v0*v2, # PDE: u_t+ \alpha u u_x-\nu u_{xx}=0
+        vv = torch.cat((self.nu*v3+self.rhs_f-self.alpha*v0*v2, # u_t eliminated by PDE
                         v2, # u_x
                         v3, # u_{xx}
                         v0, # u
@@ -234,6 +251,7 @@ class Burgers(PDEs):
         u_x = self.solution[N_domain:2*N_domain]
         u_xx = self.solution[2*N_domain:3*N_domain]
         residual = u_t + self.alpha * u * u_x - self.nu * u_xx - self.rhs_f
+        np.save('data/Burgers.npy', torch.stack((t, x, u, u_t, u_x, u_xx), axis=1).numpy())
         # PDE: u_t+ \alpha u u_x-\nu u_{xx}=0
         import plotly.graph_objects as go
         return go.Figure(data=[
