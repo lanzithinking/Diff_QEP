@@ -75,6 +75,10 @@ class TestKernelMethods(unittest.TestCase):
         elliptic.Gram_matrix(Gaussian_kernel(sigma=0.2), {'t': 'adaptive', 'v': 1e-13})
         elliptic.solution = torch.zeros(elliptic.X_domain.shape[0])
         elliptic.GN_method(max_iter=4)
+        # elliptic.solution = torch.zeros(2 * elliptic.X_domain.shape[0])
+        # elliptic.loss = lambda z: elliptic.loss_relaxed(z, 1e-11)
+        # elliptic.extract_solution = lambda: setattr(elliptic, 'solution', elliptic.solution.detach())
+        # elliptic.BFGS_method(max_iter=1000)
         elliptic.plot_solution().write_html('NLElliptic.html')
         theta = np.load('data/Theta-NLE.npy')   # Yifan Chen's result
         diff = elliptic.Theta.numpy() - theta
