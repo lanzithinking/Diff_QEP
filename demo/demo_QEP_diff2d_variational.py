@@ -19,7 +19,7 @@ random.seed(seed)
 np.random.seed(seed)
 torch.manual_seed(seed)
 
-POWER = torch.tensor(1.0)
+POWER = torch.tensor(2.0)
 
 # generate data
 data_id = 0
@@ -85,8 +85,10 @@ class QEPModelWithDerivatives(gpytorch.models.ApproximateQEP):
         # self.base_kernel = gpytorch.kernels.RBFKernelGrad(ard_num_dims=input_dims)
         self.base_kernel = gpytorch.kernels.Matern52KernelGrad(nu=1.5, ard_num_dims=input_dims)
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
-        # if data_id >=2:
-        #     self.covar_module.base_kernel.register_constraint("lengthscale", gpytorch.constraints.LessThan(0.1))
+        if data_id ==0 and POWER==2:
+            self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0.3, 1))
+        if data_id >=2:
+            self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0, 1))
         self.likelihood = likelihood
 
     def forward(self, x):
