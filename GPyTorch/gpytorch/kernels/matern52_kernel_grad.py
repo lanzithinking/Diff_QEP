@@ -77,6 +77,7 @@ class Matern52KernelGrad(MaternKernel):
 
             distance_matrix = self.covar_dist(x1.div(lengthscale), x2.div(lengthscale), diag=diag, **params)
             exp_neg_sqrt5r = torch.exp(-sqrt5 * distance_matrix)
+            one_plus_sqrt5r = 1 + sqrt5 * distance_matrix
 
             # differences matrix in each dimension to be used for derivatives
             # shape of n1 x n2 x d
@@ -87,22 +88,22 @@ class Matern52KernelGrad(MaternKernel):
 
             # 1) Kernel block, cov(f^m, f^n)
             # shape is n1 x n2
-            exp_component = torch.exp(-sqrt5 * distance_matrix)
-            constant_component = (sqrt5 * distance_matrix).add(1).add(five_thirds * distance_matrix**2)
+            # exp_component = torch.exp(-sqrt5 * distance_matrix)
+            constant_component = one_plus_sqrt5r.add(five_thirds * distance_matrix**2)
 
-            K[..., :n1, :n2] = constant_component * exp_component
+            K[..., :n1, :n2] = constant_component * exp_neg_sqrt5r #exp_component
 
             # 2) First gradient block, cov(f^m, omega^n_d)
             outer1 = outer.view(*batch_shape, n1, n2 * d)
             # the - signs on -outer1 and -five_thirds cancel out
-            K[..., :n1, n2:] = outer1 * (five_thirds * (1 + sqrt5 * distance_matrix) * exp_neg_sqrt5r).repeat(
+            K[..., :n1, n2:] = five_thirds * outer1 * (one_plus_sqrt5r * exp_neg_sqrt5r).repeat(
                 [*([1] * (n_batch_dims + 1)), d]
             )
 
             # 3) Second gradient block, cov(omega^m_d, f^n)
             outer2 = outer.transpose(-1, -3).reshape(*batch_shape, n2, n1 * d)
             outer2 = outer2.transpose(-1, -2)
-            K[..., n1:, :n2] = outer2 * (-five_thirds * (1 + sqrt5 * distance_matrix) * exp_neg_sqrt5r).repeat(
+            K[..., n1:, :n2] = -five_thirds * outer2 * (one_plus_sqrt5r * exp_neg_sqrt5r).repeat(
                 [*([1] * n_batch_dims), d, 1]
             )
 
@@ -113,15 +114,15 @@ class Matern52KernelGrad(MaternKernel):
                 torch.ones(n1, n2, device=x1.device, dtype=x1.dtype).repeat(*batch_shape, 1, 1),
             )
 
-            part1 = -five_thirds * exp_neg_sqrt5r
-            part2 = 5 * outer3
-            part3 = 1 + sqrt5 * distance_matrix
+            # part1 = -five_thirds * exp_neg_sqrt5r
+            # part2 = 5 * outer3
+            # part3 = 1 + sqrt5 * distance_matrix
 
-            K[..., n1:, n2:] = part1.repeat([*([1] * n_batch_dims), d, d]).mul_(
+            K[..., n1:, n2:] = -five_thirds * exp_neg_sqrt5r.repeat([*([1] * n_batch_dims), d, d]).mul_(
                 # need to use kp.to_dense().mul instead of kp.to_dense().mul_
                 # because otherwise a RuntimeError is raised due to how autograd works with
                 # view + inplace operations in the case of 1-dimensional input
-                part2.sub_(kp.to_dense().mul(part3.repeat([*([1] * n_batch_dims), d, d])))
+                (5 * outer3).sub_(kp.to_dense().mul(one_plus_sqrt5r.repeat([*([1] * n_batch_dims), d, d])))
             )
 
             # Symmetrize for stability

@@ -57,8 +57,8 @@ class QEPModelWithDerivatives(gpytorch.models.ExactQEP):
         super(QEPModelWithDerivatives, self).__init__(train_x, train_y, likelihood)
         # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
         self.mean_module = gpytorch.means.LinearMeanGradGrad(train_x.size(-1))
-        self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=2)
-        # self.base_kernel = gpytorch.kernels.Matern52KernelGrad(nu=1.5, ard_num_dims=2)
+        # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=2)
+        self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=2)
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
 
     def forward(self, x):

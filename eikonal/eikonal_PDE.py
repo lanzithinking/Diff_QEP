@@ -3,12 +3,12 @@ import torch, warnings
 
 import sys
 sys.path.insert(0,'../util')
-from util.sample_points import sampled_pts_grid
+from sample_points import sampled_pts_grid
 
 
 class Eikonal(object):
     """
-    -|\nabla u(x)|^2 + = f(x) + \epsilon \Delta u(x), x \in \Omega, epsilon = 0.1
+    |\nabla u(x)|^2 = f(x)^2 + \epsilon \Delta u(x), x \in \Omega, epsilon = 0.1
     u(x) = 0, x \in \partial\Omega
     """
     def __init__(self, eps=0.1, bdy=None, rhs=None, domain=np.array([[0, 1], [0, 1]])):
@@ -41,23 +41,28 @@ class Eikonal(object):
         z_d, z_b, dz, Lap_z = u_d/v_d.sqrt(), u_b/v_b.sqrt(), du/dv.sqrt(), Lap_u/Lap_v.sqrt()
         e_d = dz.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_z  # PDE residual
         e_b = z_b - self.bdy_g
-        r = e_d.pow(2).sum() + e_b.pow(2).sum()
+        r = e_d.pow(2).sum(-1) + e_b.pow(2).sum(-1)
         res = .5* r.pow(power/2.0)
         if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-        return res, e_d
+        return res.mean(-1), e_d
+    
+    def lhs(self, mu):
+        u_d, u_b, du, Lap_u = self.extract_solution(mu)[0]
+        res = torch.cat([du.square().sum(-1) - self.eps*Lap_u, u_b],-1)
+        return res 
 
     # def extract_solution(self):
     #     self.solution = torch.cat((self.alpha*self.solution.pow(self.m) - self.rhs_f, self.solution, self.bdy_g),
     #                                 axis=0).detach()
     
     def extract_solution(self, mu, var=None):
-        u_d, u_b = mu[:self.Nd,0], mu[self.Nd:,0]
-        du = mu[:self.Nd,1:1+self.dim]
-        Lap_u = mu[:self.Nd,1+self.dim:].sum(-1)
+        u_d, u_b = mu[...,:self.Nd,0], mu[...,self.Nd:,0]
+        du = mu[...,:self.Nd,1:1+self.dim]
+        Lap_u = mu[...,:self.Nd,1+self.dim:].sum(-1)
         if var is None: var = torch.ones_like(mu)
-        v_d, v_b = var[:self.Nd,0], var[self.Nd:,0]
-        dv = var[:self.Nd,1:1+self.dim]
-        Lap_v = var[:self.Nd,1+self.dim:].sum(-1)
+        v_d, v_b = var[...,:self.Nd,0], var[...,self.Nd:,0]
+        dv = var[...,:self.Nd,1:1+self.dim]
+        Lap_v = var[...,:self.Nd,1+self.dim:].sum(-1)
         return [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v]
 
     # def plot_solution(self):

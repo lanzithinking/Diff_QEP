@@ -3,7 +3,7 @@ import torch, warnings
 
 import sys
 sys.path.insert(0,'../util')
-from util.sample_points import sampled_pts_grid
+from sample_points import sampled_pts_grid
 
 
 class Nonlinear_Elliptic(object):
@@ -42,21 +42,26 @@ class Nonlinear_Elliptic(object):
         z_d, z_b, Lap_z = u_d/v_d.sqrt(), u_b/v_b.sqrt(), Lap_u/Lap_v.sqrt()
         e_d = (-Lap_z + self.alpha * z_d.pow(self.m) - self.rhs_f)  # PDE residual
         e_b = z_b - self.bdy_g
-        r = e_d.pow(2).sum() + e_b.pow(2).sum()
+        r = e_d.pow(2).sum(-1) + e_b.pow(2).sum(-1)
         res = .5* r.pow(power/2.0)
         if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-        return res, e_d
+        return res.mean(-1), e_d
+    
+    def lhs(self, mu):
+        u_d, u_b, Lap_u = self.extract_solution(mu)[0]
+        res = torch.cat([-Lap_u + self.alpha * u_d.pow(self.m),u_b],-1)
+        return res
 
     # def extract_solution(self):
     #     self.solution = torch.cat((self.alpha*self.solution.pow(self.m) - self.rhs_f, self.solution, self.bdy_g),
     #                                 axis=0).detach()
     
     def extract_solution(self, mu, var=None):
-        u_d, u_b = mu[:self.Nd,0], mu[self.Nd:,0]
-        Lap_u = mu[:self.Nd,1:].sum(-1)
+        u_d, u_b = mu[...,:self.Nd,0], mu[...,self.Nd:,0]
+        Lap_u = mu[...,:self.Nd,1:].sum(-1)
         if var is None: var = torch.ones_like(mu)
-        v_d, v_b = var[:self.Nd,0], var[self.Nd:,0]
-        Lap_v = var[:self.Nd,1:].sum(-1)
+        v_d, v_b = var[...,:self.Nd,0], var[...,self.Nd:,0]
+        Lap_v = var[...,:self.Nd,1:].sum(-1)
         return [u_d, u_b, Lap_u], [v_d, v_b, Lap_v]
 
     # def plot_solution(self):

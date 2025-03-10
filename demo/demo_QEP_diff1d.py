@@ -38,10 +38,10 @@ train_y += 0.1 * torch.randn(n, 2)
 class QEPModelWithDerivatives(gpytorch.models.ExactQEP):
     def __init__(self, train_x, train_y, likelihood):
         super(QEPModelWithDerivatives, self).__init__(train_x, train_y, likelihood)
-        # self.mean_module = gpytorch.means.ConstantMeanGrad()
-        self.mean_module = gpytorch.means.LinearMeanGrad(train_x.size(-1))
+        self.mean_module = gpytorch.means.ConstantMeanGrad()
+        # self.mean_module = gpytorch.means.LinearMeanGrad(train_x.size(-1))
         # self.base_kernel = gpytorch.kernels.RBFKernelGrad()
-        self.base_kernel = gpytorch.kernels.Matern52KernelGrad(nu=1.5)
+        self.base_kernel = gpytorch.kernels.Matern32KernelGrad()
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
 
     def forward(self, x):

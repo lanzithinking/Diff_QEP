@@ -15,7 +15,9 @@ from .inducing_point_kernel import InducingPointKernel
 from .kernel import AdditiveKernel, Kernel, ProductKernel
 from .lcm_kernel import LCMKernel
 from .linear_kernel import LinearKernel
+from .matern32_kernel_grad import Matern32KernelGrad
 from .matern52_kernel_grad import Matern52KernelGrad
+from .matern52_kernel_gradgrad import Matern52KernelGradGrad
 from .matern_kernel import MaternKernel
 from .multi_device_kernel import MultiDeviceKernel
 from .multitask_kernel import MultitaskKernel
@@ -70,5 +72,7 @@ __all__ = [
     "ScaleKernel",
     "SpectralDeltaKernel",
     "SpectralMixtureKernel",
+    "Matern32KernelGrad",
     "Matern52KernelGrad",
+    "Matern52KernelGradGrad",
 ]
