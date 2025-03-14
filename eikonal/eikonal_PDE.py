@@ -36,12 +36,23 @@ class Eikonal(object):
     #     # initialize solution
     #     self.solution = torch.nn.Parameter(torch.zeros(self.X_domain.shape[0]) if sol_init is None else sol_init)
     
+    # def loss(self, mu, var=None, power=2.0):
+    #     [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
+    #     z_d, z_b, dz, Lap_z = u_d/v_d.sqrt(), u_b/v_b.sqrt(), du/dv.sqrt(), Lap_u/Lap_v.sqrt()
+    #     e_d = dz.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_z  # PDE residual
+    #     e_b = z_b - self.bdy_g
+    #     r = e_d.pow(2).sum(-1) + e_b.pow(2).sum(-1)
+    #     res = .5* r.pow(power/2.0)
+    #     if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
+    #     return res.mean(-1), e_d
+    
     def loss(self, mu, var=None, power=2.0):
         [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
-        z_d, z_b, dz, Lap_z = u_d/v_d.sqrt(), u_b/v_b.sqrt(), du/dv.sqrt(), Lap_u/Lap_v.sqrt()
-        e_d = dz.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_z  # PDE residual
-        e_b = z_b - self.bdy_g
-        r = e_d.pow(2).sum(-1) + e_b.pow(2).sum(-1)
+        e_d = du.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_u  # PDE residual
+        e_dv = dv.sqrt().square().sum(-1)**2 + self.eps**2*Lap_v
+        e_b = u_b - self.bdy_g
+        e_bv = v_b
+        r = (e_d.pow(2)/e_dv).sum(-1) + (e_b.pow(2)/e_bv).sum(-1)
         res = .5* r.pow(power/2.0)
         if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
         return res.mean(-1), e_d

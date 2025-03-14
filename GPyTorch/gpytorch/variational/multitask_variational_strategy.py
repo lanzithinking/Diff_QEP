@@ -202,17 +202,18 @@ class MultitaskVariationalStrategy(_VariationalStrategy):
                 ", not multitask. Please use regular VariationalStrategy instead.")
         full_covar = full_output.lazy_covariance_matrix
 
+        num_tasks = full_output.num_tasks#.event_shape[-1]
+        _interleaved = full_output._interleaved
         # Covariance terms
         num_induc = inducing_points.size(-2)
-        num_tasks = full_output.num_tasks#.event_shape[-1]
         test_mean = full_output.mean[..., num_induc:, :]
-        if full_output._interleaved:
+        if _interleaved:
             induc_induc_covar = full_covar[..., :(num_induc*num_tasks), :(num_induc*num_tasks)].add_jitter(self.jitter_val) # interleaved
             induc_data_covar = full_covar[..., :(num_induc*num_tasks), (num_induc*num_tasks):].to_dense()
             data_data_covar = full_covar[..., (num_induc*num_tasks):, (num_induc*num_tasks):]
         else:
-            induc_idx = (torch.arange(num_induc)+torch.arange(num_tasks)[:,None]*full_output.event_shape[0]).flatten()
-            data_idx = (torch.arange(num_induc, full_output.event_shape[0])+torch.arange(num_tasks)[:,None]*full_output.event_shape[0]).flatten()
+            induc_idx = (torch.arange(num_induc, device=full_covar.device)+torch.arange(num_tasks, device=full_covar.device)[:,None]*full_output.event_shape[0]).flatten()
+            data_idx = (torch.arange(num_induc, full_output.event_shape[0], device=full_covar.device)+torch.arange(num_tasks, device=full_covar.device)[:,None]*full_output.event_shape[0]).flatten()
             induc_induc_covar = full_covar[..., induc_idx, :][..., induc_idx].add_jitter(self.jitter_val) # not interleaved
             induc_data_covar = full_covar[..., induc_idx, :][..., data_idx].to_dense()
             data_data_covar = full_covar[..., data_idx, :][..., data_idx]
@@ -234,10 +235,16 @@ class MultitaskVariationalStrategy(_VariationalStrategy):
         # Compute the mean of q(f)
         # k_XZ K_ZZ^{-1/2} (m - K_ZZ^{-1/2} \mu_Z) + \mu_X
         if len(self.variational_distribution.batch_shape) > 0:
-            inducing_values = inducing_values.flatten()
+            if _interleaved: inducing_values = inducing_values.transpose(-1, -2)
+            inducing_values = inducing_values.reshape(*inducing_values.shape[:-2], -1)
         else:
-            inducing_values = inducing_values.tile(num_tasks) if full_output._interleaved else inducing_values.repeat_interleave(num_tasks,-1)
-        predictive_mean = (interp_term.transpose(-1, -2) @ inducing_values.unsqueeze(-1)).squeeze(-1).reshape_as(test_mean) + test_mean
+            inducing_values = inducing_values.repeat_interleave(num_tasks,-1) if _interleaved else inducing_values.tile(num_tasks)
+        predictive_mean = (interp_term.transpose(-1, -2) @ inducing_values.unsqueeze(-1)).squeeze(-1)
+        if _interleaved:
+            predictive_mean = predictive_mean.reshape_as(test_mean) + test_mean
+        else:
+            new_shape = test_mean.shape[:-2] + test_mean.shape[:-3:-1]
+            predictive_mean = predictive_mean.view(new_shape).transpose(-1, -2).contiguous() + test_mean
 
         # Compute the covariance of q(f)
         # K_XX + k_XZ K_ZZ^{-1/2} (S - I) K_ZZ^{-1/2} k_ZX
@@ -245,17 +252,15 @@ class MultitaskVariationalStrategy(_VariationalStrategy):
         if variational_inducing_covar is not None:
             middle_term = SumLinearOperator(variational_inducing_covar, middle_term)
         if len(self.variational_distribution.batch_shape) > 0:
-            if full_output._interleaved:
-                middle_term = BlockDiagLinearOperator(middle_term)
-            else:
-                raise NotImplementedError(
-                    "When _variational_distribution has batch dimension, only interleaved multitask distribution for model forward is currently supported."
-                    )
+            middle_term = BlockDiagLinearOperator(middle_term)
+            if _interleaved:
+                pi = torch.arange(num_induc * num_tasks, device=middle_term.device).view(num_tasks, num_induc).t().reshape((num_induc * num_tasks))
+                middle_term = middle_term[..., pi, :][..., :, pi]
         else:
-            if full_output._interleaved:
-                middle_term = KroneckerProductLinearOperator(DiagLinearOperator(torch.ones(num_tasks)), middle_term)
+            if _interleaved:
+                middle_term = KroneckerProductLinearOperator(middle_term, DiagLinearOperator(torch.ones(num_tasks, device=middle_term.device)))
             else:
-                middle_term = KroneckerProductLinearOperator(middle_term, DiagLinearOperator(torch.ones(num_tasks)))
+                middle_term = KroneckerProductLinearOperator(DiagLinearOperator(torch.ones(num_tasks, device=middle_term.device)), middle_term)
 
         if trace_mode.on():
             predictive_covar = (
@@ -270,9 +275,9 @@ class MultitaskVariationalStrategy(_VariationalStrategy):
 
         # Return the distribution
         if hasattr(self.model, 'power'):
-            return MultitaskMultivariateQExponential(predictive_mean, predictive_covar, power=self.model.power)
+            return MultitaskMultivariateQExponential(predictive_mean, predictive_covar, power=self.model.power, interleaved=_interleaved)
         else:
-            return MultitaskMultivariateNormal(predictive_mean, predictive_covar)
+            return MultitaskMultivariateNormal(predictive_mean, predictive_covar, interleaved=_interleaved)
 
     def __call__(self, x: Tensor, prior: bool = False, **kwargs) -> Union[MultivariateNormal, MultivariateQExponential]:
         if not self.updated_strategy.item() and not prior:

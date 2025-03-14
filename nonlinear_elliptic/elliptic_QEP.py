@@ -84,8 +84,8 @@ def main(seed=2025):
             super().__init__(variational_strategy)
             # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
             self.mean_module = gpytorch.means.LinearMeanGradGrad(input_dims)
-            # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims)
-            self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4)
+            # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims, interleaved=False)
+            self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4, interleaved=False)
             self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
             # if POWER==2:
             #     self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0.1, 1))
@@ -93,7 +93,7 @@ def main(seed=2025):
             self.likelihood = likelihood
     
         def forward(self, x):
-            N, D = x.shape
+            N, D = x.shape[-2:]
             mean_x = self.mean_module(x) # ... x N x (2D+1)
             covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
             # idx = torch.ones(mean_x.shape[-1], dtype=torch.bool); idx[1:(1+D)]=False
@@ -103,7 +103,7 @@ def main(seed=2025):
             # covar_x = MaskedLinearOperator(covar_x.to(torch.float64),idx,idx).to(mean_x.dtype)
             covar_x = CatLinearOperator(covar_x[:N],covar_x[N*(1+D):], output_device=covar_x.device)
             covar_x = CatLinearOperator(covar_x[:,:N],covar_x[:,N*(1+D):],dim=1, output_device=covar_x.device)
-            return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER)
+            return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
             # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
     
     # likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=elliptic.dim+1, power=POWER)  # Value + Derivative
@@ -117,7 +117,7 @@ def main(seed=2025):
     
     
     # training
-    training_iter = 10000
+    training_iter = 1000
     
     
     # Find optimal model hyperparameters
@@ -125,7 +125,7 @@ def main(seed=2025):
     # likelihood.train()
     
     # Use the adam optimizer
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)  # Includes QExponentialLikelihood parameters
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)  # Includes QExponentialLikelihood parameters
     # lr = 0.1
     # optimizer = torch.optim.Adam([
     #     {'params': model.hyperparameters(), 'lr': lr * 0.1},

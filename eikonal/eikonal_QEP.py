@@ -21,7 +21,7 @@ def main(seed=2025):
     args = parser.parse_args()
 
     # Setting manual seed for reproducibility
-    seed=2025
+    # seed=2025
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -53,7 +53,7 @@ def main(seed=2025):
             self.pde = pde
             # self.ext_sol = torch.cat([self.pde.solution, self.pde.bdy_g, self.pde.solution.clone()])
             input_dims = self.pde.dim
-            output_dims = 1+2*input_dims
+            output_dims = 1+input_dims*2
             
             # inducing_points = torch.randn(num_inducing, input_dims)
             # inducing_points = lims[0] + torch.rand(num_inducing, input_dims) * lims.diff(dim=0)
@@ -83,7 +83,7 @@ def main(seed=2025):
             # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
             self.mean_module = gpytorch.means.LinearMeanGradGrad(input_dims)
             # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims)
-            self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4)
+            self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4, interleaved=False)
             self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
             # if POWER==2:
             #     self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0.1, 1))
@@ -93,12 +93,12 @@ def main(seed=2025):
         def forward(self, x):
             mean_x = self.mean_module(x) # ... x N x (2D+1)
             covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
-            return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER)
+            return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
             # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
     
-    # likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=eikonal.dim*2+1, power=POWER)  # Value + Derivative
-    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
-    # likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.mean, input.variance, input.power)[0]
+    likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=1+eikonal.dim*2, power=POWER)  # Value + Derivative
+    # likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
+    likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.mean, None, input.power)[0]
     # likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.rsample(torch.Size([10])), None, input.power)[0]
     model = QEPsolver(pde=eikonal, likelihood=likelihood)
     # model.covar_module.base_kernel.lengthscale = torch.ones_like(model.covar_module.base_kernel.lengthscale)
@@ -130,9 +130,9 @@ def main(seed=2025):
         optimizer.zero_grad()
         with gpytorch.settings.cholesky_jitter(double_value=1e-6):
             output = model(eikonal_X)
-            # loss = -mll(output, None).sum() - output.log_prob(torch.zeros_like(output.mean))/eikonal_X.shape[0]
-            loss = -mll(gpytorch.distributions.MultivariateQExponential(model.pde.lhs(output.mean), DiagLinearOperator(model.pde.lhs(output.variance.sqrt())**2), power=output.power), 
-                        torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/eikonal_X.shape[0]
+            loss = -mll(output, None).sum() #- output.log_prob(torch.zeros_like(output.mean))/eikonal_X.shape[0]
+            # loss = -mll(gpytorch.distributions.MultivariateQExponential(model.pde.lhs(output.mean), DiagLinearOperator(model.pde.lhs(output.variance.sqrt())**2), power=output.power), 
+            #             torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/eikonal_X.shape[0]
         loss.backward()
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
             i + 1, training_iter, loss.item(),

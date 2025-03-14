@@ -61,6 +61,7 @@ class Matern52KernelGradGrad(MaternKernel):
         # remove nu in case it was set
         kwargs.pop("nu", None)
         super(Matern52KernelGradGrad, self).__init__(nu=2.5, **kwargs)
+        self._interleaved = kwargs.pop('interleaved', True)
 
     def forward(self, x1, x2, diag=False, **params):
 
@@ -196,9 +197,10 @@ class Matern52KernelGradGrad(MaternKernel):
                 K = 0.5 * (K.transpose(-1, -2) + K)
 
             # Apply a perfect shuffle permutation to match the MutiTask ordering
-            pi1 = torch.arange(n1 * (2 * d + 1)).view(2 * d + 1, n1).t().reshape((n1 * (2 * d + 1)))
-            pi2 = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
-            K = K[..., pi1, :][..., :, pi2]
+            if self._interleaved:
+                pi1 = torch.arange(n1 * (2 * d + 1)).view(2 * d + 1, n1).t().reshape((n1 * (2 * d + 1)))
+                pi2 = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
+                K = K[..., pi1, :][..., :, pi2]
 
             return K
         else:
@@ -216,8 +218,10 @@ class Matern52KernelGradGrad(MaternKernel):
             )
             gradgrad_diag = gradgrad_diag.transpose(-1, -2).reshape(*batch_shape, n2 * d)
             k_diag = torch.cat((kernel_diag, grad_diag, gradgrad_diag), dim=-1)
-            pi = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
-            return k_diag[..., pi]
+            if self._interleaved:
+                pi = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
+                k_diag = k_diag[..., pi]
+            return k_diag
 
     def num_outputs_per_input(self, x1, x2):
         return x1.size(-1) * 2 + 1

@@ -51,6 +51,10 @@ class RBFKernelGradGrad(RBFKernel):
         >>> covar = covar_module(x)  # Output: LinearOperator of size (2 x 110 x 110)
     """
 
+    def __init__(self, **kwargs):
+        super(RBFKernelGradGrad, self).__init__(**kwargs)
+        self._interleaved = kwargs.pop('interleaved', True)
+
     def forward(self, x1, x2, diag=False, **params):
         batch_shape = x1.shape[:-2]
         n_batch_dims = len(batch_shape)
@@ -154,9 +158,10 @@ class RBFKernelGradGrad(RBFKernel):
                 K = 0.5 * (K.transpose(-1, -2) + K)
 
             # Apply a perfect shuffle permutation to match the MutiTask ordering
-            pi1 = torch.arange(n1 * (2 * d + 1)).view(2 * d + 1, n1).t().reshape((n1 * (2 * d + 1)))
-            pi2 = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
-            K = K[..., pi1, :][..., :, pi2]
+            if self._interleaved:
+                pi1 = torch.arange(n1 * (2 * d + 1)).view(2 * d + 1, n1).t().reshape((n1 * (2 * d + 1)))
+                pi2 = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
+                K = K[..., pi1, :][..., :, pi2]
 
             return K
 
@@ -172,8 +177,10 @@ class RBFKernelGradGrad(RBFKernel):
             )
             gradgrad_diag = gradgrad_diag.transpose(-1, -2).reshape(*batch_shape, n2 * d)
             k_diag = torch.cat((kernel_diag, grad_diag, gradgrad_diag), dim=-1)
-            pi = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
-            return k_diag[..., pi]
+            if self._interleaved:
+                pi = torch.arange(n2 * (2 * d + 1)).view(2 * d + 1, n2).t().reshape((n2 * (2 * d + 1)))
+                k_diag = k_diag[..., pi]
+            return k_diag
 
     def num_outputs_per_input(self, x1, x2):
         return x1.size(-1) * 2 + 1

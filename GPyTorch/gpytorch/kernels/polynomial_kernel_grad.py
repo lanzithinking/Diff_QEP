@@ -8,6 +8,11 @@ from .polynomial_kernel import PolynomialKernel
 
 
 class PolynomialKernelGrad(PolynomialKernel):
+
+    def __init__(self, **kwargs):
+        super(PolynomialKernelGrad, self).__init__(**kwargs)
+        self._interleaved = kwargs.pop('interleaved', True)
+
     def forward(
         self,
         x1: torch.Tensor,
@@ -37,8 +42,9 @@ class PolynomialKernelGrad(PolynomialKernel):
 
             K_diag = torch.cat([K11_diag, K22_diag], dim=-1)
             # Apply perfect shuffle
-            pi1 = torch.arange(n1 * (d + 1)).view(d + 1, n1).t().reshape((n1 * (d + 1)))
-            K_diag = K_diag[..., pi1]
+            if self._interleaved:
+                pi1 = torch.arange(n1 * (d + 1)).view(d + 1, n1).t().reshape((n1 * (d + 1)))
+                K_diag = K_diag[..., pi1]
             return K_diag
 
         else:
@@ -71,9 +77,10 @@ class PolynomialKernelGrad(PolynomialKernel):
             K = torch.cat([torch.cat([K11, K12], dim=-1), torch.cat([K21, K22], dim=-1)], dim=-2)
 
             # Apply perfect shuffle
-            pi1 = torch.arange(n1 * (d + 1)).view(d + 1, n1).t().reshape((n1 * (d + 1)))
-            pi2 = torch.arange(n2 * (d + 1)).view(d + 1, n2).t().reshape((n2 * (d + 1)))
-            K = K[..., pi1, :][..., :, pi2]
+            if self._interleaved:
+                pi1 = torch.arange(n1 * (d + 1)).view(d + 1, n1).t().reshape((n1 * (d + 1)))
+                pi2 = torch.arange(n2 * (d + 1)).view(d + 1, n2).t().reshape((n2 * (d + 1)))
+                K = K[..., pi1, :][..., :, pi2]
 
             return K
 

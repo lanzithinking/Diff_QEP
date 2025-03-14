@@ -17,7 +17,7 @@ random.seed(seed)
 np.random.seed(seed)
 torch.manual_seed(seed)
 
-POWER = torch.tensor(2.0)
+POWER = torch.tensor(1.0)
 
 # generate data
 def franke(X, Y):
@@ -56,7 +56,7 @@ class QEPModelWithDerivatives(gpytorch.models.ApproximateQEP):
     def __init__(self, input_dims, output_dims, num_inducing=128, likelihood=None):
         self.power = POWER
         # inducing_points = torch.randn(num_inducing, input_dims)
-        inducing_points = lb + torch.rand(num_inducing, input_dims) * (ub-lb)
+        inducing_points = lb + torch.rand(output_dims,num_inducing, input_dims) * (ub-lb)
         # inducing_points = train_x[torch.randperm(train_x.size(0))[:num_inducing]]
         batch_shape = torch.Size([output_dims])
         variational_distribution = gpytorch.variational.CholeskyVariationalDistribution(
@@ -83,7 +83,7 @@ class QEPModelWithDerivatives(gpytorch.models.ApproximateQEP):
         # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
         self.mean_module = gpytorch.means.LinearMeanGradGrad(input_dims)
         # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims)
-        self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4)
+        self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4, interleaved=False)
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
         # if POWER==2:
         #     self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0.3, 1))
@@ -93,7 +93,7 @@ class QEPModelWithDerivatives(gpytorch.models.ApproximateQEP):
     def forward(self, x):
         mean_x = self.mean_module(x) # ... x N x (D+1)
         covar_x = self.covar_module(x) # ... x N(D+1) x N(D+1)
-        return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER)
+        return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
         # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
 
 likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=train_y.size(-1), power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,2))  # Value + Derivative
@@ -144,6 +144,7 @@ with torch.no_grad(), gpytorch.settings.fast_computations(log_prob=False, covar_
     test_x = torch.stack([xv.reshape(n1*n2, 1), yv.reshape(n1*n2, 1)], -1).squeeze(1)
     predictions = likelihood(model(test_x))
     mean = predictions.mean
+    if mean.ndim == 3: mean = mean.mean(0)
 
 extent = (xv.min(), xv.max(), yv.max(), yv.min())
 ax[0, 0].imshow(f, extent=extent, cmap=cm.jet)
