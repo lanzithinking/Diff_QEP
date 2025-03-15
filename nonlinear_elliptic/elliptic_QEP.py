@@ -37,9 +37,10 @@ def main(seed=2025):
     # generate data
     alpha = 1.0
     m = 3
-    bdy = lambda x: (torch.sin(torch.pi*x).prod(-1) + 2 * torch.sin(4*torch.pi*x).prod(-1)).to(device)
-    rhs = lambda x: ((torch.sin(torch.pi*x).prod(-1) + 2 * torch.sin(4*torch.pi*x).prod(-1) )**3 +\
-                    2 * torch.pi**2 * (torch.sin(torch.pi*x).prod(-1) + 32 * torch.sin(4*torch.pi*x).prod(-1))).to(device)
+    truth = lambda x: torch.sin(torch.pi*x).prod(-1) + 4 * torch.sin(4*torch.pi*x).prod(-1)
+    bdy = lambda x: torch.zeros(x.shape[:-1], device=device)
+    rhs = lambda x: (alpha * truth(x)**m +\
+                    2 * torch.pi**2 * (torch.sin(torch.pi*x).prod(-1) + 64 * torch.sin(4*torch.pi*x).prod(-1))).to(device)
     domain=np.array([[0, 1], [0, 1]])
     N_dom, N_bdy = 625, 100
     elliptic = Nonlinear_Elliptic(alpha, m, bdy, rhs, domain)
@@ -105,11 +106,24 @@ def main(seed=2025):
             covar_x = CatLinearOperator(covar_x[:,:N],covar_x[:,N*(1+D):],dim=1, output_device=covar_x.device)
             return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
             # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
+        
+        def predict(self, testX):
+            with torch.no_grad():
+                output = self(testX)
+                if type(self.likelihood) is gpytorch.likelihoods.QExponentialLikelihood:
+                    output = output.to_data_uncorrelated_dist()
+                predictions = self.likelihood(output)
+                pred_m = predictions.mean
+                pred_v = predictions.variance
+                if pred_m.ndim == 3: pred_m = pred_m.mean(0)
+                if pred_v.ndim == 3: pred_v = pred_v.mean(0)
+            return pred_m, pred_v
     
     # likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=elliptic.dim+1, power=POWER)  # Value + Derivative
-    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
-    # likelihood.expected_log_prob = lambda target, input: -elliptic.loss(input.mean, input.variance, input.power)[0]
+    # likelihood.expected_log_prob = lambda target, input: -elliptic.loss(input.mean, None, input.power)[0]
     # likelihood.expected_log_prob = lambda target, input: -elliptic.loss(input.rsample(torch.Size([10])), None, input.power)[0]
+    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
+    likelihood.noise = torch.tensor(.1)
     model = QEPsolver(pde=elliptic, likelihood=likelihood)
     # model.covar_module.base_kernel.lengthscale = torch.ones_like(model.covar_module.base_kernel.lengthscale)
     # set device
@@ -140,8 +154,9 @@ def main(seed=2025):
         optimizer.zero_grad()
         with gpytorch.settings.cholesky_jitter(double_value=1e-6):
             output = model(elliptic_X)
-            # loss = -mll(output, None).sum() - output.log_prob(torch.zeros_like(output.mean))/elliptic_X.shape[0]
-            loss = -mll(gpytorch.distributions.MultivariateQExponential(model.pde.lhs(output.mean), DiagLinearOperator(model.pde.lhs(output.variance.sqrt())**2), power=output.power), 
+            # loss = -mll(output, None).sum() #- output.log_prob(torch.zeros_like(output.mean))/elliptic_X.shape[0]
+            new_mean, new_var = model.pde.lhs(output.mean, output.variance)
+            loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, DiagLinearOperator(new_var), power=output.power), 
                         torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/elliptic_X.shape[0]
         loss.backward()
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
@@ -156,36 +171,42 @@ def main(seed=2025):
     model.eval()
     # likelihood.eval()
     
-    # # Test points
-    # N_dom, N_bdy = 500, 100
-    # elliptic.sampled_pts(N_dom, N_bdy)
-    # elliptic._init_sol()
-    # elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary])
-    #
-    # # Make predictions
-    # with torch.no_grad(), gpytorch.settings.fast_computations(log_prob=False, covar_root_decomposition=False):
-    #     predictions = likelihood(model(elliptic_X))
-    #     mean = predictions.mean
-    #     if mean.ndim == 3: mean = mean.mean(0)
+    # Test points
+    N_dom, N_bdy = 900, 100
+    elliptic.sampled_pts(N_dom, N_bdy)
+    elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
+    
+    # Make predictions
+    with gpytorch.settings.fast_pred_var():
+        pred_m, pred_v = model.predict(elliptic_X)
     
     # plot
-    fig, axes = plt.subplots(1,2, figsize=(14,5))
+    fig, axes = plt.subplots(1,3, figsize=(20,5))
     
     # import os
     os.makedirs('./results', exist_ok=True)
     # import matplotlib.pyplot as plt
-    u = elliptic.extract_solution(output.mean)[0][0].detach().cpu()
+    # TODO: add truth
+    # solution
+    u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
     elliptic.plot_solution(u.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[0])
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
     axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
     axes.flat[0].set_title('Solution')
-    
-    e = elliptic.loss(output.mean, power=output.power)[1].detach().cpu()
+    # error
+    e = elliptic.loss(pred_m, power=output.power)[1].detach().cpu()
     if e.ndim>1: e = e.mean(0)
+    # e = u - truth(elliptic.X_domain.type(torch.float))
     elliptic.plot_solution(e.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[1])
     axes.flat[1].set_title('Residual')
+    # uncertainty
+    v = elliptic.extract_solution(pred_v)[0][0].detach().cpu()
+    elliptic.plot_solution(v.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[2])
+    axes.flat[2].set_title('Uncertainty')
+    # save
     plt.savefig('./results/elliptic_QEP_q'+str(POWER.cpu().item())+'.png', bbox_inches='tight')
+    
     
 if __name__ == '__main__':
     main()

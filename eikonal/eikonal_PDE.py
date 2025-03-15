@@ -46,21 +46,35 @@ class Eikonal(object):
     #     if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
     #     return res.mean(-1), e_d
     
+    # def loss(self, mu, var=None, power=2.0):
+    #     [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
+    #     e_d = du.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_u  # PDE residual
+    #     e_dv = dv.sqrt().square().sum(-1)**2 + self.eps**2*Lap_v
+    #     e_b = u_b - self.bdy_g
+    #     e_bv = v_b
+    #     r = (e_d.pow(2)/e_dv).sum(-1) + (e_b.pow(2)/e_bv).sum(-1)
+    #     res = .5* r.pow(power/2.0)
+    #     if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
+    #     return res.mean(-1), e_d
+    
     def loss(self, mu, var=None, power=2.0):
-        [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
-        e_d = du.square().sum(-1) - self.rhs_f.square() - self.eps*Lap_u  # PDE residual
-        e_dv = dv.sqrt().square().sum(-1)**2 + self.eps**2*Lap_v
-        e_b = u_b - self.bdy_g
-        e_bv = v_b
-        r = (e_d.pow(2)/e_dv).sum(-1) + (e_b.pow(2)/e_bv).sum(-1)
+        lhs_u, lhs_v = self.lhs(mu, var)
+        e_u = lhs_u - torch.cat([self.rhs_f, self.bdy_g],-1)  # PDE residual
+        r = (e_u.pow(2)/lhs_v).sum(-1)
         res = .5* r.pow(power/2.0)
         if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-        return res.mean(-1), e_d
+        return res.mean(-1), e_u[...,:self.Nd]
     
-    def lhs(self, mu):
-        u_d, u_b, du, Lap_u = self.extract_solution(mu)[0]
-        res = torch.cat([du.square().sum(-1) - self.eps*Lap_u, u_b],-1)
-        return res 
+    # def lhs(self, mu):
+    #     u_d, u_b, du, Lap_u = self.extract_solution(mu)[0]
+    #     res = torch.cat([du.square().sum(-1) - self.eps*Lap_u, u_b],-1)
+    #     return res 
+    
+    def lhs(self, mu, var=None):
+        [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
+        lhs_u = torch.cat([du.square().sum(-1) - self.eps*Lap_u,u_b],-1)
+        lhs_v = torch.cat([dv.sqrt().square().sum(-1)**2 + self.eps**2*Lap_v,v_b],-1)
+        return lhs_u, lhs_v
 
     # def extract_solution(self):
     #     self.solution = torch.cat((self.alpha*self.solution.pow(self.m) - self.rhs_f, self.solution, self.bdy_g),

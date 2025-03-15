@@ -95,11 +95,24 @@ def main(seed=2025):
             covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
             return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
             # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
+        
+        def predict(self, testX):
+            with torch.no_grad():
+                output = self(testX)
+                if type(self.likelihood) is gpytorch.likelihoods.QExponentialLikelihood:
+                    output = output.to_data_uncorrelated_dist()
+                predictions = self.likelihood(output)
+                pred_m = predictions.mean
+                pred_v = predictions.variance
+                if pred_m.ndim == 3: pred_m = pred_m.mean(0)
+                if pred_v.ndim == 3: pred_v = pred_v.mean(0)
+            return pred_m, pred_v
     
     likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=1+eikonal.dim*2, power=POWER)  # Value + Derivative
-    # likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
     likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.mean, None, input.power)[0]
     # likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.rsample(torch.Size([10])), None, input.power)[0]
+    # likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
+    likelihood.noise = torch.tensor(.1)
     model = QEPsolver(pde=eikonal, likelihood=likelihood)
     # model.covar_module.base_kernel.lengthscale = torch.ones_like(model.covar_module.base_kernel.lengthscale)
     # set device
@@ -107,7 +120,7 @@ def main(seed=2025):
     
     
     # training
-    training_iter = 10000
+    training_iter = 1000
     
     
     # Find optimal model hyperparameters
@@ -115,7 +128,7 @@ def main(seed=2025):
     # likelihood.train()
     
     # Use the adam optimizer
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.001)  # Includes QExponentialLikelihood parameters
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)  # Includes QExponentialLikelihood parameters
     # lr = 0.1
     # optimizer = torch.optim.Adam([
     #     {'params': model.hyperparameters(), 'lr': lr * 0.1},
@@ -131,7 +144,8 @@ def main(seed=2025):
         with gpytorch.settings.cholesky_jitter(double_value=1e-6):
             output = model(eikonal_X)
             loss = -mll(output, None).sum() #- output.log_prob(torch.zeros_like(output.mean))/eikonal_X.shape[0]
-            # loss = -mll(gpytorch.distributions.MultivariateQExponential(model.pde.lhs(output.mean), DiagLinearOperator(model.pde.lhs(output.variance.sqrt())**2), power=output.power), 
+            # new_mean, new_var = model.pde.lhs(output.mean, output.variance)
+            # loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, DiagLinearOperator(new_var), power=output.power), 
             #             torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/eikonal_X.shape[0]
         loss.backward()
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
@@ -146,35 +160,39 @@ def main(seed=2025):
     model.eval()
     # likelihood.eval()
     
-    # # Test points
-    # N_dom, N_bdy = 500, 100
-    # eikonal.sampled_pts(N_dom, N_bdy)
-    # eikonal._init_sol()
-    # eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary])
-    #
-    # # Make predictions
-    # with torch.no_grad(), gpytorch.settings.fast_computations(log_prob=False, covar_root_decomposition=False):
-    #     predictions = likelihood(model(eikonal_X))
-    #     mean = predictions.mean
-    #     if mean.ndim == 3: mean = mean.mean(0)
+    # Test points
+    N_dom, N_bdy = 900, 100
+    eikonal.sampled_pts(N_dom, N_bdy)
+    eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
+    
+    # Make predictions
+    with gpytorch.settings.fast_pred_var():
+        pred_m, pred_v = model.predict(eikonal_X)
     
     # plot
-    fig, axes = plt.subplots(1,2, figsize=(14,5))
+    fig, axes = plt.subplots(1,3, figsize=(20,5))
     
     # import os
     os.makedirs('./results', exist_ok=True)
     # import matplotlib.pyplot as plt
-    u = eikonal.extract_solution(output.mean)[0][0].detach().cpu()
+    # TODO: add truth
+    # solution
+    u = eikonal.extract_solution(pred_m)[0][0].detach().cpu()
     eikonal.plot_solution(u.reshape((int(np.sqrt(eikonal.Nd)),)*2), ax=axes.flat[0])
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
     axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
     axes.flat[0].set_title('Solution')
-    
-    e = eikonal.loss(output.mean, power=output.power)[1].detach().cpu()
+    # error
+    e = eikonal.loss(pred_m, power=output.power)[1].detach().cpu()
     if e.ndim>1: e = e.mean(0)
     eikonal.plot_solution(e.reshape((int(np.sqrt(eikonal.Nd)),)*2), ax=axes.flat[1])
     axes.flat[1].set_title('Residual')
+    # uncertainty
+    v = eikonal.extract_solution(pred_v)[0][0].detach().cpu()
+    eikonal.plot_solution(v.reshape((int(np.sqrt(eikonal.Nd)),)*2), ax=axes.flat[2])
+    axes.flat[2].set_title('Uncertainty')
+    # save
     plt.savefig('./results/eikonal_QEP_q'+str(POWER.cpu().item())+'.png', bbox_inches='tight')
     
 if __name__ == '__main__':
