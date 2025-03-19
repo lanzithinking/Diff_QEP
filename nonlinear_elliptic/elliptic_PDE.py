@@ -22,13 +22,13 @@ class Nonlinear_Elliptic(object):
     def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
         Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=False)
         if sampled_type == 'random':
-            Xd += np.random.randn(*Xd.shape) * 1e-2
+            Xd += torch.randn(*Xd.shape) * 1e-2
         elif sampled_type == 'grid':
             pass
         else:
             raise ValueError('sampled_type should be grid or random')
-        self.X_domain = torch.from_numpy(Xd)
-        self.X_boundary = torch.from_numpy(Xb)
+        self.X_domain = Xd
+        self.X_boundary = Xb
         self.Nd, self.Nb = self.X_domain.shape[0], self.X_boundary.shape[0]
         self.rhs_f = self.rhs(self.X_domain)
         self.bdy_g = self.bdy(self.X_boundary)
@@ -105,8 +105,9 @@ class Nonlinear_Elliptic(object):
     def plot_solution(self, u, ax=None, **kwargs):
         import matplotlib.pyplot as plt
         x, y = self.X_domain[:,0], self.X_domain[:,1]
-        x = x.reshape((int(np.sqrt(self.Nd)),)*2)
-        y = y.reshape((int(np.sqrt(self.Nd)),)*2)
+        N_pts = int(np.sqrt(self.Nd+self.Nb))-2
+        x = x.reshape((N_pts,)*2)
+        y = y.reshape((N_pts,)*2)
         if ax is None:
             ax = plt.gca()
         ctf = ax.contourf(x, y , u, **kwargs)

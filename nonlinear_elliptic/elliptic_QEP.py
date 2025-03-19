@@ -182,6 +182,7 @@ def main(seed=2025):
     
     # plot
     fig, axes = plt.subplots(1,3, figsize=(20,5))
+    N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
     
     # import os
     os.makedirs('./results', exist_ok=True)
@@ -189,20 +190,21 @@ def main(seed=2025):
     # TODO: add truth
     # solution
     u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
-    elliptic.plot_solution(u.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[0])
+    elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+    axes.flat[0].autoscale(False)
     axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
-    axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
     axes.flat[0].set_title('Solution')
     # error
     e = elliptic.loss(pred_m, power=output.power)[1].detach().cpu()
     if e.ndim>1: e = e.mean(0)
     # e = u - truth(elliptic.X_domain.type(torch.float))
-    elliptic.plot_solution(e.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[1])
+    elliptic.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
     axes.flat[1].set_title('Residual')
     # uncertainty
     v = elliptic.extract_solution(pred_v)[0][0].detach().cpu()
-    elliptic.plot_solution(v.reshape((int(np.sqrt(elliptic.Nd)),)*2), ax=axes.flat[2])
+    elliptic.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
     axes.flat[2].set_title('Uncertainty')
     # save
     plt.savefig('./results/elliptic_QEP_q'+str(POWER.cpu().item())+'.png', bbox_inches='tight')
