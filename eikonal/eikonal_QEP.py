@@ -1,213 +1,46 @@
-"Solve eikonal equation with Q-Exponential Process"
+import sys, torch, numpy as np
+import argparse
 
-import os, argparse
-import random
-import numpy as np
-import torch
-from matplotlib import cm
-from matplotlib import pyplot as plt
+torch.set_default_dtype(torch.float64)
+sys.path.insert(0, 'src')
 
-# gpytorch imports
-import sys
-sys.path.insert(0,'../GPyTorch')
-import gpytorch
-from linear_operator.operators import DiagLinearOperator#, MaskedLinearOperator
+from eikonal_PDE import Eikonal
+from qEPsolver import Config, solve
 
-from eikonal_PDE import *
+def loss(model, mll):
+    output = model(model.pde.X_db)
+    return -mll(output, None).sum()
 
-def main(seed=2025):
-    parser = argparse.ArgumentParser()
-    parser.add_argument('power', nargs='?', type=float, default=2.0)
-    args = parser.parse_args()
-
-    # Setting manual seed for reproducibility
-    # seed=2025
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    
-    # set device
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    print('Using the '+device+' device...')
-    
-    POWER = torch.tensor(args.power, device=device)
-    
-    # generate data
+def main(args):
+    """PDE definition for Eikonal equation"""
     eps = .1
-    bdy = lambda x: torch.zeros(x.shape[0], device=device)
-    rhs = lambda x: torch.ones(x.shape[0], device=device)
-    domain=np.array([[0, 1], [0, 1]])
-    N_dom, N_bdy = 625, 100
-    eikonal = Eikonal(eps, bdy, rhs, domain)
-    eikonal.sampled_pts(N_dom, N_bdy)
-    # eikonal._init_sol()
-    eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
-    lims = torch.from_numpy(domain.T)
+    bdy_g = lambda x: torch.zeros(x.shape[0])
+    rhs_f = lambda x: torch.ones(x.shape[0])
+    domain = torch.tensor([[0, 1], [0, 1]])
+    eikonal = Eikonal(eps, bdy_g, rhs_f, domain)
     
-    # Define model
-    class QEPsolver(gpytorch.models.ApproximateQEP):
-        def __init__(self, pde, num_inducing=256, likelihood=None):
-            self.power = POWER
-            self.pde = pde
-            # self.ext_sol = torch.cat([self.pde.solution, self.pde.bdy_g, self.pde.solution.clone()])
-            input_dims = self.pde.dim
-            output_dims = 1+input_dims*2
-            
-            # inducing_points = torch.randn(num_inducing, input_dims)
-            # inducing_points = lims[0] + torch.rand(num_inducing, input_dims) * lims.diff(dim=0)
-            inducing_points = eikonal_X[torch.randperm(eikonal_X.size(0))[:num_inducing]]
-            batch_shape = torch.Size([output_dims])
-            variational_distribution = gpytorch.variational.CholeskyVariationalDistribution(
-            # variational_distribution = gpytorch.variational.MeanFieldVariationalDistribution(
-                num_inducing_points=num_inducing,
-                batch_shape=batch_shape,
-                power=self.power
-            )
-            # variational_strategy = #gpytorch.variational.LMCVariationalStrategy(
-            # variational_strategy = gpytorch.variational.VariationalStrategy(
-            variational_strategy = gpytorch.variational.MultitaskVariationalStrategy(
-                self,
-                inducing_points,
-                variational_distribution,
-                learn_inducing_locations=True,
-                # jitter_val = 1.0e-4
-            )#,
-            #     num_tasks=output_dims,
-            #     num_latents=output_dims,
-            #     latent_dim=-1,
-            # )
-            
-            super().__init__(variational_strategy)
-            # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
-            self.mean_module = gpytorch.means.LinearMeanGradGrad(input_dims)
-            # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims)
-            self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4, interleaved=False)
-            self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
-            # if POWER==2:
-            #     self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(0.1, 1))
-            self.covar_module.base_kernel.register_constraint("raw_lengthscale", gpytorch.constraints.Interval(1e-2, 1))
-            self.likelihood = likelihood
-    
-        def forward(self, x):
-            mean_x = self.mean_module(x) # ... x N x (2D+1)
-            covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
-            return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
-            # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
-        
-        def predict(self, testX):
-            with torch.no_grad():
-                output = self(testX)
-                if type(self.likelihood) is gpytorch.likelihoods.QExponentialLikelihood:
-                    output = output.to_data_uncorrelated_dist()
-                predictions = self.likelihood(output)
-                pred_m = predictions.mean
-                pred_v = predictions.variance
-                if pred_m.ndim == 3: pred_m = pred_m.mean(0)
-                if pred_v.ndim == 3: pred_v = pred_v.mean(0)
-            return pred_m, pred_v
-    
-    likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=1+eikonal.dim*2, power=POWER)  # Value + Derivative
-    likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.mean, None, input.power)[0]
-    # likelihood.expected_log_prob = lambda target, input: -eikonal.loss(input.rsample(torch.Size([10])), None, input.power)[0]
-    # likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
-    likelihood.noise = torch.tensor(.1)
-    model = QEPsolver(pde=eikonal, likelihood=likelihood)
-    # model.covar_module.base_kernel.lengthscale = torch.ones_like(model.covar_module.base_kernel.lengthscale)
-    # set device
-    model = model.to(device)
-    
-    
-    # training
-    training_iter = 1000
-    
-    
-    # Find optimal model hyperparameters
-    model.train()
-    # likelihood.train()
-    
-    # Use the adam optimizer
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)  # Includes QExponentialLikelihood parameters
-    # lr = 0.1
-    # optimizer = torch.optim.Adam([
-    #     {'params': model.hyperparameters(), 'lr': lr * 0.1},
-    #     {'params': model.variational_parameters()},
-    #     # {'params': likelihood.parameters()},
-    # ])#, lr=lr, momentum=0.9, nesterov=True, weight_decay=0)
-    
-    # "Loss" for QEPs - the marginal log likelihood
-    mll = gpytorch.mlls.VariationalELBO(model.likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
-    
-    for i in range(training_iter):
-        optimizer.zero_grad()
-        with gpytorch.settings.cholesky_jitter(double_value=1e-6):
-            output = model(eikonal_X)
-            loss = -mll(output, None).sum() #- output.log_prob(torch.zeros_like(output.mean))/eikonal_X.shape[0]
-            # new_mean, new_var = model.pde.lhs(output.mean, output.variance)
-            # loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, DiagLinearOperator(new_var), power=output.power), 
-            #             torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/eikonal_X.shape[0]
-        loss.backward()
-        print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
-            i + 1, training_iter, loss.item(),
-            model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
-            model.covar_module.base_kernel.lengthscale.squeeze()[1].mean(),
-            model.likelihood.noise.item()
-        ))
-        optimizer.step()
-    
-    # Set into eval mode
-    model.eval()
-    # likelihood.eval()
-    
-    # Test points
-    N_dom, N_bdy = 900, 100
-    eikonal.sampled_pts(N_dom, N_bdy)
-    eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
-    
-    # Make predictions
-    with gpytorch.settings.fast_pred_var():
-        pred_m, pred_v = model.predict(eikonal_X)
-    
-    # plot
-    fig, axes = plt.subplots(1,3, figsize=(20,5))
-    N_pts = int(np.sqrt(eikonal.Nd+eikonal.Nb))-2
-    
-    # import os
-    os.makedirs('./results', exist_ok=True)
-    # import matplotlib.pyplot as plt
-    # TODO: add truth
-    # solution
-    u = eikonal.extract_solution(pred_m)[0][0].detach().cpu()
-    eikonal.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
-    induc_pts = model.variational_strategy.inducing_points.detach().cpu()
-    axes.flat[0].autoscale(False)
-    axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
-    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('Solution')
-    # error
-    e = eikonal.loss(pred_m, power=output.power)[1].detach().cpu()
-    if e.ndim>1: e = e.mean(0)
-    eikonal.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
-    axes.flat[1].set_title('Residual')
-    # uncertainty
-    v = eikonal.extract_solution(pred_v)[0][0].detach().cpu()
-    eikonal.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
-    axes.flat[2].set_title('Uncertainty')
-    # save
-    plt.savefig('./results/eikonal_QEP_q'+str(POWER.cpu().item())+'.png', bbox_inches='tight')
-    
-if __name__ == '__main__':
-    main()
-    # n_seed = 10; i=0; n_success=0; n_failure=0
-    # while n_success < n_seed and n_failure < 10* n_seed:
-    #     seed_i=2024+i*10
-    #     try:
-    #         print("Running for seed %d ...\n"% (seed_i))
-    #         main(seed=seed_i)
-    #         n_success+=1
-    #     except Exception as e:
-    #         print(e)
-    #         n_failure+=1
-    #         pass
-    #     i+=1
+    """solver configuration"""
+    n = 29  # mesh refinement level for spacial discretization (x, y)
+    config = Config(
+        seed=2025,
+        lr=1e-2,
+        train_iter=501,
+        power=args.qEP,
+        noise=0.1,
+        output_dims=5,
+        num_inducing=256,
+        N_train=(625, 100),
+        N_test=((n+1)**2, 100),
+        loss=loss,
+        likelihood={"noise": 0.1},
+    )
+    solution = solve(eikonal, config).reshape(n, n).numpy()
+    np.save(f'data/Eikonal/{args.job_id}.npy', solution)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser("Solve Eikonal equation with Q-Exponential Process")
+    parser.add_argument("--job_id", type=int, default=0, help="Job ID for saving the output")
+    parser.add_argument("--qEP", type=float, default=2.0, help="Power parameter for the Q-Exponential Process")
+    args = parser.parse_args()
+    main(args)
