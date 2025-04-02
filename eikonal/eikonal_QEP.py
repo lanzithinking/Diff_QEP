@@ -27,7 +27,7 @@ def main(args):
         train_iter=501,
         power=args.qEP,
         noise=0.1,
-        output_dims=5,
+        output_dims=5,  # u, u_x, u_y, u_xx, u_yy
         num_inducing=256,
         N_train=(625, 100),
         N_test=((n+1)**2, 100),
