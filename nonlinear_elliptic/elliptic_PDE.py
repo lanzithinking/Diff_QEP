@@ -1,114 +1,32 @@
-import numpy as np
-import torch, warnings
+import sys, torch
+sys.path.insert(0,'src')
 
-import sys
-sys.path.insert(0,'../util')
-from sample_points import sampled_pts_grid
+from PDEbase import PDE
 
-
-class Nonlinear_Elliptic(object):
+class Nonlinear_Elliptic(PDE):
     """
-    -\Delta u(x) + \tau(u(x)) = f(x), x \in \Omega; \tau(u) = \alpha u^m
-    u(x) = g(x), x \in \partial\Omega
+    - Δu(x) + τ(u(x)) = f(x), x ∈ Ω
+    τ(u) = \alpha u^m
+    u(x) = g(x), x ∈ ∂Ω
     """
-    def __init__(self, alpha=1.0, m=3, bdy=None, rhs=None, domain=np.array([[0, 1], [0, 1]])):
+    def __init__(self, alpha=1.0, m=3, bdy_g=None, rhs_f=None, domain=None):
         self.alpha = alpha
         self.m = m
-        self.bdy = bdy
-        self.rhs = rhs
+        self.bdy_g = bdy_g
+        self.rhs_f = rhs_f
         self.domain = domain
-        self.dim = self.domain.shape[0]
 
-    def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
-        Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=False)
-        if sampled_type == 'random':
-            Xd += torch.randn(*Xd.shape) * 1e-2
-        elif sampled_type == 'grid':
-            pass
-        else:
-            raise ValueError('sampled_type should be grid or random')
-        self.X_domain = Xd
-        self.X_boundary = Xb
-        self.Nd, self.Nb = self.X_domain.shape[0], self.X_boundary.shape[0]
-        self.rhs_f = self.rhs(self.X_domain)
-        self.bdy_g = self.bdy(self.X_boundary)
-        
-    # def _init_sol(self, sol_init=None):
-    #     # initialize solution
-    #     self.solution = torch.nn.Parameter(torch.zeros(self.X_domain.shape[0]) if sol_init is None else sol_init)
-    
-    # def loss(self, mu, var=None, power=2.0):
-    #     [u_d, u_b, Lap_u], [v_d, v_b, Lap_v] = self.extract_solution(mu, var)
-    #     z_d, z_b, Lap_z = u_d/v_d.sqrt(), u_b/v_b.sqrt(), Lap_u/Lap_v.sqrt()
-    #     e_d = (-Lap_z + self.alpha * z_d.pow(self.m) - self.rhs_f)  # PDE residual
-    #     e_b = z_b - self.bdy_g
-    #     r = e_d.pow(2).sum(-1) + e_b.pow(2).sum(-1)
-    #     res = .5* r.pow(power/2.0)
-    #     if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-    #     return res.mean(-1), e_d
-    
-    # def loss(self, mu, var=None, power=2.0):
-    #     [u_d, u_b, Lap_u], [v_d, v_b, Lap_v] = self.extract_solution(mu, var)
-    #     e_d = (-Lap_u + self.alpha * u_d.pow(self.m) - self.rhs_f)  # PDE residual
-    #     e_dv = Lap_v +  self.alpha**2*v_d.sqrt().pow(self.m)**2
-    #     e_b = u_b - self.bdy_g
-    #     e_bv = v_b
-    #     r = (e_d.pow(2)/e_dv).sum(-1) + (e_b.pow(2)/e_bv).sum(-1)
-    #     res = .5* r.pow(power/2.0)
-    #     if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-    #     return res.mean(-1), e_d
-    
-    def loss(self, mu, var=None, power=2.0):
-        lhs_u, lhs_v = self.lhs(mu, var)
-        e_u = lhs_u - torch.cat([self.rhs_f, self.bdy_g],-1)  # PDE residual
-        r = (e_u.pow(2)/lhs_v).sum(-1)
-        res = .5* r.pow(power/2.0)
-        if power!=2: res += .5*(1-power/2) * (self.Nd+self.Nb) * r.log()
-        return res.mean(-1), e_u[...,:self.Nd]
-    
-    # def lhs(self, mu):
-    #     u_d, u_b, Lap_u = self.extract_solution(mu)[0]
-    #     res = torch.cat([-Lap_u + self.alpha * u_d.pow(self.m),u_b],-1)
-    #     return res
-    
     def lhs(self, mu, var=None):
         [u_d, u_b, Lap_u], [v_d, v_b, Lap_v] = self.extract_solution(mu, var)
         lhs_u = torch.cat([-Lap_u + self.alpha * u_d.pow(self.m),u_b],-1)
         lhs_v = torch.cat([Lap_v + self.alpha**2 * v_d.sqrt().pow(self.m)**2,v_b],-1)
         return lhs_u, lhs_v
 
-    # def extract_solution(self):
-    #     self.solution = torch.cat((self.alpha*self.solution.pow(self.m) - self.rhs_f, self.solution, self.bdy_g),
-    #                                 axis=0).detach()
-    
     def extract_solution(self, mu, var=None):
-        u_d, u_b = mu[...,:self.Nd,0], mu[...,self.Nd:,0]
-        Lap_u = mu[...,:self.Nd,-self.dim:].sum(-1)
+        Nd, dim = self.X_domain.shape
+        u_d, u_b = mu[...,:Nd,0], mu[...,Nd:,0]
+        Lap_u = mu[...,:Nd,-dim:].sum(-1)
         if var is None: var = torch.ones_like(mu)
-        v_d, v_b = var[...,:self.Nd,0], var[...,self.Nd:,0]
-        Lap_v = var[...,:self.Nd,-self.dim:].sum(-1)
+        v_d, v_b = var[...,:Nd,0], var[...,Nd:,0]
+        Lap_v = var[...,:Nd,-dim:].sum(-1)
         return [u_d, u_b, Lap_u], [v_d, v_b, Lap_v]
-
-    # def plot_solution(self):
-    #     x = self.X_domain.T[0]
-    #     y = self.X_domain.T[1]
-    #     u = self.solution[:self.Nd]
-    #     exact = self.bdy(self.X_domain)
-    #     import plotly.graph_objects as go
-    #     return go.Figure(data=[
-    #             go.Scatter3d(x=x, y=y, z=u, name='u', mode='markers', marker=dict(size=3)),
-    #             go.Scatter3d(x=x, y=y, z=exact, name='exact', mode='markers', marker=dict(size=3)),
-    #             go.Scatter3d(x=self.X_boundary.T[0], y=self.X_boundary.T[1], z=self.solution[self.Nd:self.Nd+self.Nb],
-    #                         name='boundary', mode='markers', marker=dict(size=3))],
-    #         layout=dict(scene=dict(xaxis=dict(range=[0,1]), yaxis=dict(range=[0,1]))))
-
-    def plot_solution(self, u, ax=None, **kwargs):
-        import matplotlib.pyplot as plt
-        x, y = self.X_domain[:,0], self.X_domain[:,1]
-        N_pts = int(np.sqrt(self.Nd+self.Nb))-2
-        x = x.reshape((N_pts,)*2)
-        y = y.reshape((N_pts,)*2)
-        if ax is None:
-            ax = plt.gca()
-        ctf = ax.contourf(x, y , u, **kwargs)
-        plt.colorbar(ctf, ax=ax)

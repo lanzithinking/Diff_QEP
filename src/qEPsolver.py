@@ -83,7 +83,7 @@ def solve(pde, config: Config):
         likelihood.expected_log_prob =\
             lambda _, input: -pde.loss(input.mean, None, input.power)[0]
     else:
-        # For Burger PDE
+        # For Burger and Nonlinear-Elliptic PDE
         likelihood = gpytorch.likelihoods.QExponentialLikelihood(
             power=torch.tensor(config.power),
             noise_constraint=gpytorch.constraints.Interval(
