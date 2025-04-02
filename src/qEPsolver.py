@@ -75,23 +75,21 @@ def solve(pde, config: Config):
     torch.manual_seed(config.seed)
     pde.sampled_pts(*config.N_train)
 
-    if config.likelihood.get("noise_constraint") is None:
+    if config.likelihood.get("constraint_interval") is None:
         # For Eikonal PDE
         likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(
-                num_tasks=config.output_dims, power=config.power)
+                num_tasks=config.output_dims,
+                power=torch.tensor(config.power))
         likelihood.expected_log_prob =\
             lambda _, input: -pde.loss(input.mean, None, input.power)[0]
     else:
         # For Burger PDE
-        noise_constraint = config.likelihood.get(
-            "noise_constraint", 
-            gpytorch.constraints.Interval(1e-2, 1.0)
-        )
         likelihood = gpytorch.likelihoods.QExponentialLikelihood(
-            power=config.power,
-            noise_constraint=noise_constraint
+            power=torch.tensor(config.power),
+            noise_constraint=gpytorch.constraints.Interval(
+                *config.likelihood["constraint_interval"])
         )
-        # TODO: likelihood.num_tasks not assigned
+        likelihood.num_tasks = config.output_dims
     likelihood.noise = torch.tensor(config.likelihood.get("noise", 0.1))
 
     model = QEPsolver(config.power, pde, config.num_inducing,
