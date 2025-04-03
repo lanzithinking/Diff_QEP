@@ -43,7 +43,7 @@ def main(args):
     nle = Nonlinear_Elliptic(alpha, m, bdy_g, rhs_f, domain)
 
     """ solver configuration """
-    n = 30
+    n = 29
     config = Config(
         seed=2025,
         lr=1e-2,
@@ -53,7 +53,7 @@ def main(args):
         output_dims=3,  # u, u_xx, u_yy
         num_inducing=256,
         N_train=(625, 100),
-        N_test=(n**2, 100),
+        N_test=((n+1)**2, 100),
         loss=loss,
         forward=forward,
         likelihood={
@@ -62,7 +62,7 @@ def main(args):
         },
     )
     solution = solve(nle, config).reshape(n, n).numpy()
-    np.save(f'data/Nonlinear_elliptic/{args.job_id}.npy', solution)
+    np.save(f'data/NLElliptic/{args.job_id}.npy', solution)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("Solve Nonlinear Elliptic equation with Q-Exponential Process")
