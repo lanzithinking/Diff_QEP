@@ -7,6 +7,7 @@ class Eikonal(PDE):
     u(x) = 0, x ∈ ∂Ω
     """
     def __init__(self, eps=0.1, bdy_g=None, rhs_f=None, domain=None):
+        self.vars = [ 'x', 'y' ]
         self.eps = eps
         self.rhs_f = rhs_f
         self.bdy_g = bdy_g
