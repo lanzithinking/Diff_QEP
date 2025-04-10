@@ -1,11 +1,12 @@
 import torch
-import sys
+import sys, re, inspect
 sys.path.insert(0, 'util')
 from sample_points import sampled_pts_grid
 
 
 class PDE(object):
     """ PDE base class """
+    vars = None
     domain = None
     rhs_f = None
     bdy_g = None
@@ -13,6 +14,22 @@ class PDE(object):
 
     def __init__(self):
         pass
+
+    def to_dict(self):
+        config = {
+            'name': self.__class__.__name__,
+            **{k: v for k, v in self.__dict__.items() if not callable(v)}
+        }
+
+        for fn_key in ['bdy_g', 'rhs_f']:
+            if hasattr(self, fn_key):
+                try:
+                    src = inspect.getsource(getattr(self, fn_key))
+                    src = src.split('=', 1)[1].strip().replace('\\\n', '')
+                    config[fn_key] = re.sub(r'\s+', ' ', src)
+                except (TypeError, OSError):
+                    pass
+        return config
 
     def sampled_pts(self, N_domain, N_boundary, sampled_type='grid'):
         Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=self.time_dependent)
