@@ -1,6 +1,7 @@
 "Solve PDE with Q-Exponential Process"
 
-import sys, torch, types
+import os, sys, types, inspect
+import torch, wandb
 
 torch.set_default_dtype(torch.float64)
 
@@ -51,8 +52,8 @@ class QEPsolver(gpytorch.models.ApproximateGP):
             if v.ndim == 3: v = v.mean(0)
         return m, v
 
-from dataclasses import dataclass
-from typing import Tuple, List, Callable, Optional
+from dataclasses import dataclass, asdict
+from typing import Tuple, List, Callable, Optional, Literal
 
 @dataclass
 class Config:
@@ -69,11 +70,26 @@ class Config:
     forward: Optional[Callable] = None
     loss: Optional[Callable] = None
     lengthscale: Optional[List[float]] = None
+    sample_type: Literal['grid', 'random'] = 'grid'
+    pde_config: dict = None
 
 def solve(pde, config: Config):
-    print(config, file=sys.stderr)
+    config.pde_config = pde.to_dict()
+    config_dict = asdict(config)
+    config_dict['forward'] = inspect.getsource(
+        config.forward if config.forward is not None
+            else QEPsolver.forward)
+    config_dict['loss'] = inspect.getsource(config.loss)
+    config_dict['name'] = f"{pde.__class__.__name__[0]}-{config.power}-{config.seed}"
+    run = wandb.init(
+        project="Diff_QEP",
+        name=config_dict['name'],
+        id=os.getenv("SLURM_JOB_ID"),
+        group=pde.__class__.__name__,
+        config=config_dict
+    )
     torch.manual_seed(config.seed)
-    pde.sampled_pts(*config.N_train)
+    pde.sampled_pts(*config.N_train, sampled_type=config.sample_type)
 
     if config.likelihood.get("constraint_interval") is None:
         # For Eikonal PDE
@@ -92,6 +108,7 @@ def solve(pde, config: Config):
         likelihood.num_tasks = config.output_dims
     likelihood.noise = torch.tensor(config.likelihood.get("noise", 0.1))
 
+    # model.pde is pde after initialization
     model = QEPsolver(config.power, pde, config.num_inducing,
                       likelihood=likelihood)
     if config.forward is not None:
@@ -108,10 +125,14 @@ def solve(pde, config: Config):
         with gpytorch.settings.cholesky_jitter(double_value=1e-6):
             loss = config.loss(model, mll)
         loss.backward()
-        print(f"{iter},{loss.item()},"
-            f"{model.covar_module.base_kernel.lengthscale.squeeze()[0].mean()},"
-            f"{model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()},"
-            f"{model.likelihood.noise.item()}", file=sys.stderr)
+
+        ls = model.covar_module.base_kernel.lengthscale.squeeze()
+        run.log({
+            'loss': loss.item(),
+            'noise': model.likelihood.noise.item(),
+            f'lengthscale_{pde.vars[0]}': ls[0].mean().item(), 
+            f'lengthscale_{pde.vars[1]}': ls[1].mean().item(),
+        })
         optimizer.step()
 
     model.eval()
@@ -120,4 +141,31 @@ def solve(pde, config: Config):
     with gpytorch.settings.fast_pred_var():
         m, v = model.predict(pde.X_db)
 
-    return pde.extract_solution(m)[0][0]
+    u, v = pde.extract_solution(m, v)
+    table = torch.cat([
+        pde.X_db,
+        torch.cat([u[0], u[1]]).unsqueeze(1),
+        torch.cat([v[0], v[1]]).unsqueeze(1)
+    ], dim=1)
+
+    artifact = wandb.Artifact(
+        name=f"{pde.__class__.__name__}-{config.power}",
+        type="solution",
+        metadata={
+            **config_dict,
+            'Nd': pde.X_domain.shape[0],
+        },
+        use_as="output",
+        description=f"{config.seed}",
+    )
+    artifact.add(
+        wandb.Table(
+            columns=[*pde.vars, 'u', 'v'],
+            data=table.numpy().tolist(),
+
+        ),
+        name=f"{config.seed}"
+    )
+    run.log_artifact(artifact)
+
+    return table
