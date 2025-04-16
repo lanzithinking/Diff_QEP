@@ -94,7 +94,11 @@ def main(seed=2025):
         def forward(self, x):
             N = x.shape[-2]
             mean_x = self.mean_module(x) # ... x N x (2D+1)
-            covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
+            # mean_x[...,-self.pde.Nb:,1:] = 0
+            # mask_idx = torch.zeros_like(mean_x)
+            # mask_idx[...,-self.pde.Nb:,1:] = 1
+            # if not self.base_kernel._interleaved: mask_idx = mask_idx.transpose(-1, -2)
+            covar_x = self.covar_module(x)#, mask_idx1=mask_idx.reshape(*mask_idx.shape[:-2],-1).bool()) # ... x N(2D+1) x N(2D+1)
             mean_x = mean_x[...,:-1]
             covar_x = covar_x[...,:-N,:-N]
             return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)

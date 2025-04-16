@@ -91,7 +91,11 @@ def main(seed=2025):
     
         def forward(self, x):
             mean_x = self.mean_module(x) # ... x N x (2D+1)
-            covar_x = self.covar_module(x) # ... x N(2D+1) x N(2D+1)
+            # mean_x[...,-self.pde.Nb:,1:] = 0
+            # mask_idx = torch.zeros_like(mean_x)
+            # mask_idx[...,-self.pde.Nb:,1:] = 1
+            # if not self.base_kernel._interleaved: mask_idx = mask_idx.transpose(-1, -2)
+            covar_x = self.covar_module(x)#, mask_idx1=mask_idx.reshape(*mask_idx.shape[:-2],-1).bool()) # ... x N(2D+1) x N(2D+1)
             return gpytorch.distributions.MultitaskMultivariateQExponential(mean_x, covar_x, power=POWER, interleaved=False)
             # return gpytorch.distributions.MultivariateQExponential(mean_x, covar_x, power=POWER)
         
@@ -119,7 +123,7 @@ def main(seed=2025):
     
     
     # training
-    training_iter = 5000
+    training_iter = 1000
     
     
     # Find optimal model hyperparameters
@@ -164,14 +168,15 @@ def main(seed=2025):
     model.eval()
     # likelihood.eval()
     
-    # Test points
-    N_dom, N_bdy = 900, 100
-    eikonal.sampled_pts(N_dom, N_bdy)
-    eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
-    
-    # Make predictions
-    with gpytorch.settings.fast_pred_var():
-        pred_m, pred_v = model.predict(eikonal_X)
+    # # Test points
+    # N_dom, N_bdy = 900, 100
+    # eikonal.sampled_pts(N_dom, N_bdy)
+    # eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
+    #
+    # # Make predictions
+    # with gpytorch.settings.fast_pred_var():
+    #     pred_m, pred_v = model.predict(eikonal_X)
+    pred_m, pred_v = output.mean, output.variance
     
     # plot
     fig, axes = plt.subplots(1,3, figsize=(20,5))
