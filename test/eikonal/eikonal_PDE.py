@@ -13,11 +13,10 @@ class Eikonal(PDE):
         self.bdy_g = bdy_g
         self.domain = domain
 
-    def lhs(self, mu, var=None):
-        [u_d, u_b, du, Lap_u], [v_d, v_b, dv, Lap_v] = self.extract_solution(mu, var)
-        lhs_u = torch.cat([du.square().sum(-1) - self.eps*Lap_u,u_b],-1)
-        lhs_v = torch.cat([dv.abs().sum(-1)**2 + self.eps**2*Lap_v,v_b],-1)
-        return lhs_u, lhs_v
+    def lhs(self, u):
+        """ |∇u(x)|² - ε·Δu(x) """
+        u_d, u_b, du, Lap_u = self.extract_solution(u)[0]
+        return torch.cat([du.square().sum(-1) - self.eps*Lap_u, u_b], -1)
 
     def extract_solution(self, mu, var=None):
         Nd, dim = self.X_domain.shape
