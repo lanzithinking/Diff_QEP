@@ -65,6 +65,10 @@ import wandb
 
 def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     run.define_metric('loss', summary='min')
+    run.define_metric('RL2', summary='min')
+    run.define_metric('MAE', summary='min')
+    run.define_metric('MSE', summary='min')
+    run.define_metric('MAX', summary='min')
     torch.manual_seed(run.config.seed)
 
     pde.sampled_pts(*run.config.N_train)
@@ -90,6 +94,8 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
 
     mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.X_db.shape[0])
 
+    truth = torch.tensor(run.config.truth)
+
     for _ in range(run.config.train_iter):
         variational_ngd_opt.zero_grad()
         hyperparameter_opt.zero_grad()
@@ -103,16 +109,21 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
             loss = -mll(gpytorch.distributions.MultivariateQExponential(m,
                             DiagLinearOperator(v.diagonal()), power=output.power),
                         torch.cat([model.pde.rhs, model.pde.bdy], -1)).sum()
+        solution = pde.extract_solution(output.mean, None)[0][0].detach()
+        diff = (solution - truth).reshape(run.config.shape)
         run.log({
             'loss': loss.item(),
             'noise': likelihood.noise.item(),
             'lengthscale': (
                 model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
                 model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()),
-            'solution': wandb.Image(
-                pde.extract_solution(output.mean, None)[0][0].detach()\
-                    .reshape(run.config.shape).unsqueeze(-1).numpy())
-            })
+            'solution': wandb.Image(solution.reshape(run.config.shape).unsqueeze(-1).numpy()),
+            'error': wandb.Image(diff.reshape(run.config.shape).unsqueeze(-1).numpy()),
+            'RL2': (diff.square().sum() / truth.square().sum()).sqrt(),
+            'MAE': diff.abs().mean(),
+            'MSE': diff.square().mean(),
+            'MAX': diff.abs().max(),
+        }, step=_)
         loss.backward()
         variational_ngd_opt.step()
         hyperparameter_opt.step()
