@@ -1,10 +1,11 @@
-import torch, numpy as np
 import argparse, os, sys
-import wandb, plotly.graph_objects as go
+import torch, wandb
 
 torch.set_default_dtype(torch.float64)
 
 from burger_PDE import Burger
+from burger_CH_transform import solve_Burgers
+import plotly.graph_objects as go
 
 sys.path.insert(0, 'src')
 from qEP_NGD import solve
@@ -34,25 +35,41 @@ def main(args):
             noise=0.05,             # likelihood
             vngd_lr=1e-2,           # optimizer NGD
             hyper_lr=1e-3,          # optimizer hyperparameters
-            train_iter=2001,
+            train_iter=1001,
             shape=(n, n+1),
             N_train=((n+1)**2, 100),
             N_test=((n+1)**2, 100),
             pde=burger.to_dict(),
+            truth=solve_Burgers(n, nu)[2, 1:-1, 1:].flatten().tolist()
         )
     )
-    solution = solve(burger, run).reshape(run.config.shape).cpu()
-    np.save(f'data/Burger/{run.id}.npy', solution.numpy())
-    truth = np.load('data/Burger/truth.npy')[:, 1:-1, 1:]
-    # truth[0]: t, truth[1]: x, truth[2]: u
+    solution = solve(burger, run).detach().cpu().flatten()
+    diff = solution - torch.tensor(run.config.truth)
     go.Figure(data=[
-        go.Scatter3d(x=burger.X_domain[:,0], y=burger.X_domain[:,1], z=solution.flatten()),
-        go.Surface(x=truth[1], y=truth[0], z=truth[2])
-    ]).write_html(f'html/Burger/{run.id}.html', include_plotlyjs='cdn', full_html=False)
-    diff = solution - truth[2]
-    run.log({"solution": wandb.Image(solution.unsqueeze(-1).numpy())})
-    run.log({"diff": wandb.Image(diff.reshape(run.config.shape).unsqueeze(-1).numpy())})
-    run.summary['RL2'] = (diff.square().sum() / (truth[2]**2).sum()).sqrt()
+        go.Surface(
+            x=burger.X_domain[:,0].reshape(run.config.shape),
+            y=burger.X_domain[:,1].reshape(run.config.shape),
+            z=torch.tensor(run.config.truth).reshape(run.config.shape),
+            opacity=0.5, name='truth'),
+        go.Scatter3d(
+            x=burger.X_domain[:,0],
+            y=burger.X_domain[:,1],
+            z=solution,
+            mode='markers', name=f'{args.qEP}-{args.seed}'),
+        go.Scatter3d(
+            x=burger.X_domain[:,0],
+            y=burger.X_domain[:,1],
+            z=diff.flatten(),
+            mode='markers', name='diff'),
+    ],
+        layout=go.Layout(
+            legend=dict(
+                x=0, y=1, orientation="h",
+                xanchor="left", yanchor="top",
+            ),
+        )
+    ).write_html(f'html/Burger/{run.id}.html', include_plotlyjs='cdn', full_html=False)
+    run.summary['RL2'] = (diff.square().sum() / torch.tensor(run.config.truth).square().sum()).sqrt()
     run.summary['MAE'] = diff.abs().mean()
     run.summary['MSE'] = diff.square().mean()
     run.summary['MAX'] = diff.abs().max()
