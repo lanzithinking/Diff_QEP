@@ -17,7 +17,7 @@ from eikonal_PDE import *
 
 def main(seed=2025):
     parser = argparse.ArgumentParser()
-    parser.add_argument('power', nargs='?', type=float, default=2.0)
+    parser.add_argument('power', nargs='?', type=float, default=1.0)
     args = parser.parse_args()
 
     # Setting manual seed for reproducibility
@@ -123,7 +123,7 @@ def main(seed=2025):
     likelihood = likelihood.to(device)
     
     # training
-    training_iter = 1000
+    training_iter = 5000
     
     
     # Find optimal model hyperparameters
@@ -194,23 +194,26 @@ def main(seed=2025):
     # TODO: add truth
     # solution
     u = eikonal.extract_solution(pred_m)[0][0].detach().cpu()
+    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
     eikonal.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     axes.flat[0].autoscale(False)
     axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
     # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('Solution')
+    axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # error
     e = eikonal.loss(pred_m, power=output.power)[1].detach().cpu()
     if e.ndim>1: e = e.mean(0)
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
     eikonal.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
-    axes.flat[1].set_title('Residual')
+    axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # uncertainty
     v = eikonal.extract_solution(pred_v)[0][0].detach().cpu()
+    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
     eikonal.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
-    axes.flat[2].set_title('Uncertainty')
+    axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # save
-    plt.savefig('./results/eikonal_QEP_q'+str(POWER.cpu().item())+'_NGD.png', bbox_inches='tight')
+    plt.savefig('./results/eikonal_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
     
 if __name__ == '__main__':
     main()

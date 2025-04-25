@@ -71,15 +71,16 @@ class Elliptic_Inverse(object):
         if linrz is None: linrz = self.linearization(u0)
         fun, jac = linrz
         mu_ = fun + (jac*(mu-u0)).sum(dim=tuple(range(-mu.ndim, 0)))
-        if not interleaved: jac = jac.permute(tuple(reversed(range(covar.batch_dim+1)))+tuple(range(-1,covar.batch_dim-jac.ndim, -1)))
-        jac = jac.reshape(*jac.shape[:covar.batch_dim+1],-1)
+        if not interleaved: jac = jac.transpose(-1,-2)
+        jac = jac.reshape(*jac.shape[:-2],-1)
+        jac = jac.permute(tuple(range(1,covar.batch_dim+1))+(0,-1))
         if not diag:
             covar_ = jac.matmul(covar).matmul(jac.transpose(-1,-2))
-            if covar.batch_dim>0: covar_ = covar_.sum(0)
+            if covar.batch_dim>0: covar_ = covar_.sum(tuple(range(covar.batch_dim)))
             covar_ += eps*torch.eye(covar_.shape[0], device=covar.device)
         else:
             var_ = (jac.matmul(covar)*jac).sum(-1)
-            if covar.batch_dim>0: var_ = var_.sum(0)
+            if covar.batch_dim>0: var_ = var_.sum(tuple(range(covar.batch_dim)))
             covar_ = DiagLinearOperator(var_+eps)
         return mu_, covar_
 
@@ -106,4 +107,5 @@ class Elliptic_Inverse(object):
         if ax is None:
             ax = plt.gca()
         ctf = ax.contourf(x, y , u, **kwargs)
-        plt.colorbar(ctf, ax=ax)
+        clb = plt.colorbar(ctf, ax=ax)
+        clb.ax.tick_params(labelsize = ax.yaxis.get_tick_params()['labelsize'])

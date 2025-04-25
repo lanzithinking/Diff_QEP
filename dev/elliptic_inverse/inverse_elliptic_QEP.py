@@ -39,7 +39,7 @@ def main(seed=2025):
     # generate data
     gamma = 1e-3
     # truth = lambda x: torch.log(torch.sin(2*torch.pi*x).sum(-1).exp() + (-torch.sin(2*torch.pi*x).sum(-1)).exp()) # true inverse solution
-    truth = lambda x: torch.logsumexp(torch.sin(2*torch.pi*x).sum(-1).unsqueeze(-1)*torch.tensor([1,-1], device=device), -1) # true inverse solution
+    truth = lambda x: torch.logsumexp(torch.sin(2*torch.pi*x).sum(-1).unsqueeze(-1)*torch.tensor([1,-1]), -1) # true inverse solution
     bdy = lambda x: torch.zeros(x.shape[:-1], device=device)
     rhs = lambda x: torch.ones(x.shape[:-1], device=device)
     domain=np.array([[0, 1], [0, 1]])
@@ -48,6 +48,15 @@ def main(seed=2025):
     elliptic.sampled_pts(N_dom, N_bdy, N_obs)
     elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
     lims = torch.from_numpy(domain.T)
+    
+    # # plot truth
+    # true_inverse = truth(elliptic.X_domain)
+    # N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
+    # plt.figure(figsize=(6,5))
+    # plt.tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(true_inverse.reshape((N_pts,)*2))
+    # plt.title('True Inverse Solution', fontsize=20)
+    # plt.savefig(os.path.join('./results', 'true_inverse_elliptic.png'), bbox_inches='tight')
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -213,22 +222,25 @@ def main(seed=2025):
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     # PDE solution
     u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
+    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
     elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
     axes.flat[0].autoscale(False)
     axes.flat[0].scatter(induc_pts[0,:,0],induc_pts[0,:,1], marker='x')
     # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('PDE Solution')
+    axes.flat[0].set_title('PDE Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
     # inverse solution
     a = elliptic.extract_solution(pred_m)[0][-2].detach().cpu()
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
     elliptic.plot_solution(a.reshape((N_pts,)*2), ax=axes.flat[1])
     axes.flat[1].autoscale(False)
     axes.flat[1].scatter(induc_pts[1,:,0],induc_pts[1,:,1], marker='x')
-    axes.flat[1].set_title('Inverse Solution')
+    axes.flat[1].set_title('Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
     # uncertainty
     w = elliptic.extract_solution(pred_v)[0][-2].detach().cpu()
+    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
     elliptic.plot_solution(w.reshape((N_pts,)*2), ax=axes.flat[2])
     axes.flat[2].scatter(model.pde.obs_p[:,0],model.pde.obs_p[:,1], marker='o', color='r')
-    axes.flat[2].set_title('Uncertainty of Inverse Solution')
+    axes.flat[2].set_title('Uncertainty of Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=14)
     # save
     plt.savefig(os.path.join('./results', 'inverse_elliptic_QEP_q'+str(POWER.cpu().item())+'.png'), bbox_inches='tight')    
     
