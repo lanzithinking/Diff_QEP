@@ -3,6 +3,7 @@ import sys, re, inspect
 sys.path.insert(0, 'util')
 from sample_points import sampled_pts_grid
 from linear_operator.operators import DiagLinearOperator
+from typing import Tuple, List
 
 class PDE(object):
     """ PDE base class """
@@ -62,7 +63,7 @@ class PDE(object):
         u.requires_grad = True
         return torch.autograd.functional.jacobian(self.lhs, u)
 
-    def extract_solution(self, mu, var=None):
+    def extract_solution(self, mu:torch.Tensor, var=None) -> Tuple[List[torch.Tensor], List[torch.Tensor]]:
         raise NotImplementedError("extract_solution function not implemented in PDE base class")
 
     def propagate_distribution(self, mu, covar, u0=None, linrz=None, interleaved=True, eps=1e-6, diag=True):
