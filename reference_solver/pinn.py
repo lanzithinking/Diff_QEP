@@ -1,4 +1,5 @@
-import torch
+import torch, wandb
+
 
 torch.set_default_dtype(torch.float64)
 
@@ -31,8 +32,9 @@ class PINN(torch.nn.Module):
             return self.gradients(self.gradients(y,x), x, order=order-1)
 
 from PDEbase import PDE
+from wandb.wandb_run import Run
 
-def solve(pde:PDE, run):
+def solve(pde:PDE, run:Run):
     run.define_metric("loss", summary="min")
     torch.manual_seed(run.config.seed)
     pde.sampled_pts(*run.config.N_train)
@@ -46,7 +48,11 @@ def solve(pde:PDE, run):
     for iter in range(run.config.train_iter):
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
-        run.log({"loss": loss.item()})
+        run.log({
+            "loss": loss.item(),
+            "solution": wandb.Image(
+                model(pde.X_domain).detach().reshape(run.config.shape).unsqueeze(-1).numpy()),
+        })
         loss.backward()
         optimizer.step()
 
