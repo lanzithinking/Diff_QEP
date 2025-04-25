@@ -11,13 +11,13 @@ from matplotlib import pyplot as plt
 import sys
 sys.path.insert(0,'../GPyTorch')
 import gpytorch
-from linear_operator.operators import DiagLinearOperator#, MaskedLinearOperator
+# from linear_operator.operators import DiagLinearOperator#, MaskedLinearOperator
 
 from burger_PDE import *
 
 def main(seed=2025):
     parser = argparse.ArgumentParser()
-    parser.add_argument('power', nargs='?', type=float, default=2.0)
+    parser.add_argument('power', nargs='?', type=float, default=1.5)
     args = parser.parse_args()
 
     # Setting manual seed for reproducibility
@@ -57,8 +57,8 @@ def main(seed=2025):
             output_dims = input_dims*2
             
             # inducing_points = torch.randn(num_inducing, input_dims)
-            inducing_points = lims[0] + torch.rand(num_inducing, input_dims) * lims.diff(dim=0)
-            # inducing_points = burger_X[torch.randperm(burger_X.size(0))[:num_inducing]]
+            # inducing_points = lims[0] + torch.rand(num_inducing, input_dims) * lims.diff(dim=0)
+            inducing_points = burger_X[torch.randperm(burger_X.size(0))[:num_inducing]]
             batch_shape = torch.Size([output_dims])
             variational_distribution = gpytorch.variational.NaturalVariationalDistribution(
             # variational_distribution = gpytorch.variational.MeanFieldVariationalDistribution(
@@ -83,7 +83,7 @@ def main(seed=2025):
             super().__init__(variational_strategy)
             # self.mean_module = gpytorch.means.ConstantMeanGradGrad()
             self.mean_module = gpytorch.means.LinearMeanGradGrad(input_dims)
-            # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims)
+            # self.base_kernel = gpytorch.kernels.RBFKernelGradGrad(ard_num_dims=input_dims, interleaved=False)
             self.base_kernel = gpytorch.kernels.Matern52KernelGradGrad(ard_num_dims=input_dims, eps=1e-4, interleaved=False)
             self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
             # if POWER==2:
@@ -119,10 +119,10 @@ def main(seed=2025):
     # likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=burger.dim*2, power=POWER)  # Value + Derivative
     # likelihood.expected_log_prob = lambda target, input: -burger.loss(input.mean, input.power)[0]
     # likelihood.expected_log_prob = lambda target, input: -burger.loss(input.rsample(torch.Size([10])), input.power)[0]
-    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-2,1.0))
-    likelihood.noise = torch.tensor(.05)
+    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-5,1.0))
+    likelihood.noise = torch.tensor(.01)
     model = QEPsolver(pde=burger)#, likelihood=likelihood)
-    model.covar_module.base_kernel.lengthscale = torch.tensor([.2,.5])
+    model.covar_module.base_kernel.lengthscale = torch.tensor([.2,.5] if args.power>1.0 else [0.1, 0.2])
     # set device
     model = model.to(device)
     likelihood = likelihood.to(device)
@@ -136,7 +136,7 @@ def main(seed=2025):
     likelihood.train()
     
     # Use the adam optimizer
-    variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr=0.01)
+    variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr=0.005)
     hyperparameter_optimizer = torch.optim.Adam([
         {'params': model.hyperparameters()},
         {'params': likelihood.parameters()},
@@ -161,7 +161,7 @@ def main(seed=2025):
             u0 = output.mean.detach().clone()
             linrz = None
             new_mean, new_cov = model.pde.propagate_distribution(output.mean, output._covar, u0, linrz, model.base_kernel._interleaved)#, 1e-2)#model.base_kernel.eps)
-            loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, DiagLinearOperator(new_cov.diagonal()), power=output.power), 
+            loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, new_cov, power=output.power), 
                         torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/burger_X.shape[0]
         loss.backward()
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
@@ -199,6 +199,7 @@ def main(seed=2025):
     # TODO: add truth
     # solution
     u = burger.extract_solution(pred_m)[0][0].detach().cpu()
+    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
     burger.plot_solution(u.reshape((N_pts,N_pts+1)), ax=axes.flat[0], levels=50)
     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     axes.flat[0].autoscale(False)
@@ -206,18 +207,20 @@ def main(seed=2025):
     # msk = ((induc_pts>=lims[0]) * (induc_pts<=lims[1])).all(-1)
     # axes.flat[0].scatter(induc_pts[msk,0],induc_pts[msk,1], marker='x')
     # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('Solution')
+    axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # error
     e = burger.loss(pred_m, power=output.power)[1].detach().cpu()
     if e.ndim>1: e = e.mean(0)
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
     burger.plot_solution(e.reshape((N_pts,N_pts+1)), ax=axes.flat[1], levels=50)
-    axes.flat[1].set_title('Residual')
+    axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # uncertainty
     v = burger.extract_solution(pred_v)[0][0].detach().cpu()
+    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
     burger.plot_solution(v.reshape((N_pts,N_pts+1)), ax=axes.flat[2], levels=50)
-    axes.flat[2].set_title('Uncertainty')
+    axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # save
-    plt.savefig('./results/burger_QEP_q'+str(POWER.cpu().item())+'_NGD.png', bbox_inches='tight')
+    plt.savefig('./results/burger_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
     
 if __name__ == '__main__':
     main()
