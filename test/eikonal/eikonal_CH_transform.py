@@ -3,7 +3,7 @@ from scipy.sparse import diags, identity
 from scipy.sparse.linalg import spsolve
 
 
-def solve_Eikonal(N, epsilon):
+def solve_Eikonal(N, epsilon) -> np.ndarray:
     hg = np.array(1/(N+1))
     x_grid = (np.arange(1,N+1,1))*hg
     a1 = np.ones((N,N+1))
