@@ -1,4 +1,4 @@
-import torch, wandb
+import torch, wandb.wandb_run
 
 
 torch.set_default_dtype(torch.float64)
@@ -17,7 +17,7 @@ class PINN(torch.nn.Module):
         layers.append(torch.nn.Linear(width, out_features, bias=last_layer_bias))
         self.layers = torch.nn.Sequential(*layers).to(self.device)
 
-    def forward(self, x):
+    def forward(self, x) -> torch.Tensor:
         # assert(len(list(x.shape))==2 and x.shape[1]==self.layers[0].weight.shape[1])
         return self.layers(x)
 
@@ -32,27 +32,40 @@ class PINN(torch.nn.Module):
             return self.gradients(self.gradients(y,x), x, order=order-1)
 
 from PDEbase import PDE
-from wandb.wandb_run import Run
 
-def solve(pde:PDE, run:Run):
-    run.define_metric("loss", summary="min")
+def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
+    run.define_metric('loss', summary='min')
+    run.define_metric('RL2', summary='min')
+    run.define_metric('MAE', summary='min')
+    run.define_metric('MSE', summary='min')
+    run.define_metric('MAX', summary='min')
     torch.manual_seed(run.config.seed)
+
     pde.sampled_pts(*run.config.N_train)
     pde.X_domain.requires_grad = True
+    
     model = PINN(**run.config.hyperparams)
     run.summary['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
     
     optimizer = torch.optim.Adam(model.parameters(), lr=run.config.lr)
     model.train()
 
-    for iter in range(run.config.train_iter):
+    truth = torch.tensor(run.config.truth).reshape(run.config.shape)
+
+    for _ in range(run.config.train_iter):
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
+        solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape)
+        diff = solution - truth
         run.log({
             "loss": loss.item(),
-            "solution": wandb.Image(
-                model(pde.X_domain).detach().reshape(run.config.shape).unsqueeze(-1).numpy()),
-        })
+            "solution": wandb.Image(solution.unsqueeze(-1).numpy()),
+            "error": wandb.Image(diff.unsqueeze(-1).numpy()),
+            'RL2': (diff.square().sum() / truth.square().sum()).sqrt(),
+            'MAE': diff.abs().mean(),
+            'MSE': diff.square().mean(),
+            'MAX': diff.abs().max(),
+        }, step=_)
         loss.backward()
         optimizer.step()
 
