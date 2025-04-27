@@ -5,8 +5,10 @@ sys.path.insert(0, 'test')
 import torch, wandb
 from eikonal.eikonal_PDE import Eikonal
 from eikonal.eikonal_CH_transform import solve_Eikonal
-from pinn import PINN, solve
 
+from pinn import PINN, solve
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 def loss(self:Eikonal, model:PINN):
     """ loss function for Eikonal PDE """
@@ -21,15 +23,16 @@ def loss(self:Eikonal, model:PINN):
 
 def main(args):
     """ PDE definition for Eikonal equation """
-    eps = 0.1
-    bdy_g = lambda x: torch.zeros(x.shape[0])
-    rhs_f = lambda x: torch.ones(x.shape[0])
-    domain = torch.tensor([[0, 1], [0, 1]])
-    eikonal = Eikonal(eps, bdy_g, rhs_f, domain)
+    eikonal = Eikonal(
+        eps=0.1,
+        bdy_g=lambda x: torch.zeros(x.shape[0]),
+        rhs_f=lambda x: torch.ones(x.shape[0]),
+        domain=torch.tensor([[0, 1], [0, 1]])
+    )
     eikonal.loss = loss
 
     """ solver configuration """
-    n = 29  # mesh refinement level for spacial discretization (x, y)
+    n = 24  # mesh refinement level for spacial discretization (x, y)
     run = wandb.init(
         project="Diff_QEP",
         name=f"E-0-{args.seed}",
@@ -44,22 +47,55 @@ def main(args):
                 'width': 200,
                 'in_features': 2,
                 },
-            train_iter=10001,
-            N_train=(625, 100),
+            train_iter=5001,
+            shape=(n, n),
+            N_train=((n+1)**2, 100),
             N_test=((n+1)**2, 100),
             pde=eikonal.to_dict(),
             loss=inspect.getsource(loss),
+            truth=solve_Eikonal(n, eikonal.eps).tolist()
         )
     )
-    solution = solve(eikonal, run).detach().cpu().squeeze()
-    exact = solve_Eikonal(n, eps)
-    diff = solution - exact
-    run.log({"solution": wandb.Image(solution.reshape(n, n).unsqueeze(-1).numpy())})
-    run.log({"diff": wandb.Image(diff.reshape(n, n).unsqueeze(-1).numpy())})
-    run.summary['RL2'] = (diff.square().sum() / (exact**2).sum()).sqrt()
+    solution = solve(eikonal, run).detach().squeeze()
+    diff = (solution - torch.tensor(run.config.truth))
+    run.summary["solution"] = diff.numpy().tolist()
+    run.summary['RL2'] = (diff.square().sum() /
+        torch.tensor(run.config.truth).square().sum()).sqrt()
     run.summary['MAE'] = diff.abs().mean()
     run.summary['MSE'] = diff.square().mean()
     run.summary['MAX'] = diff.abs().max()
+
+    fig = make_subplots(rows=1, cols=2,
+            subplot_titles=['solution', 'error'],
+            horizontal_spacing=0.15)
+    fig.add_trace(
+        go.Contour(
+            x=torch.linspace(*eikonal.domain[0], n+2)[1:-1],
+            y=torch.linspace(*eikonal.domain[1], n+2)[1:-1],
+            z=solution.reshape(run.config.shape).T,
+            name=run.name, colorscale='Viridis',
+            colorbar=dict(x=0.425, len=1, thickness=10)),
+        row=1, col=1)
+    fig.add_trace(
+        go.Contour(
+            x=torch.linspace(*eikonal.domain[0], n+2)[1:-1],
+            y=torch.linspace(*eikonal.domain[1], n+2)[1:-1],
+            z=diff.reshape(run.config.shape).T,
+            name='error', colorscale='jet',
+            colorbar=dict(x=1.0, len=1, thickness=10)),
+        row=1, col=2)
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=20, b=0),
+        coloraxis_showscale=True,
+    )
+
+    fig.update_xaxes(title_text=eikonal.vars[0], range=[eikonal.domain[0][0], eikonal.domain[0][1]], title_standoff=1, row=1, col=1)
+    fig.update_xaxes(title_text=eikonal.vars[0], range=[eikonal.domain[0][0], eikonal.domain[0][1]], title_standoff=1, row=1, col=2)
+    fig.update_yaxes(title_text=eikonal.vars[1], range=[eikonal.domain[1][0], eikonal.domain[1][1]], title_standoff=1, row=1, col=1)
+    fig.update_yaxes(title_text=eikonal.vars[1], range=[eikonal.domain[1][0], eikonal.domain[1][1]], title_standoff=1, row=1, col=2)
+
+    fig.write_html(f'html/Eikonal/{run.id}.html', include_plotlyjs='cdn',
+                  full_html=False, div_id=run.name)
     run.finish()
 
 if __name__ == "__main__":
