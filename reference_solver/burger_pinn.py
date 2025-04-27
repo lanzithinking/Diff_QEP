@@ -71,7 +71,7 @@ def main(args):
     fig.add_trace(
         go.Contour(
             x=torch.linspace(*burger.domain[0], n+2)[1:-1],
-            y=torch.linspace(*burger.domain[1], n+1)[1:],
+            y=torch.linspace(*burger.domain[1], n+2)[1:],
             z=solution.reshape(run.config.shape).T,
             zmin=-1, zmax=1,
             name=run.name, colorscale='Viridis',
@@ -80,7 +80,7 @@ def main(args):
     fig.add_trace(
         go.Contour(
             x=torch.linspace(*burger.domain[0], n+2)[1:-1],
-            y=torch.linspace(*burger.domain[1], n+1)[1:],
+            y=torch.linspace(*burger.domain[1], n+2)[1:],
             z=diff.reshape(run.config.shape).T,
             name='error', colorscale='jet',
             colorbar=dict(x=1.0, len=1, thickness=10)),
