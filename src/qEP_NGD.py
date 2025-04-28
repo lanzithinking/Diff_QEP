@@ -1,7 +1,6 @@
 "Solve PDE with Q-Exponential Process"
 
 import sys, torch
-import wandb.wandb_run
 from PDEbase import PDE
 
 torch.set_default_dtype(torch.float64)
@@ -9,7 +8,7 @@ torch.set_default_dtype(torch.float64)
 sys.path.insert(0, 'GPyTorch')
 import gpytorch
 from linear_operator.operators import DiagLinearOperator
-
+import plotly.graph_objects as go
 
 class QEPsolver(gpytorch.models.ApproximateGP):
     def __init__(self, power:float, pde:PDE, num_inducing:int):
@@ -38,8 +37,7 @@ class QEPsolver(gpytorch.models.ApproximateGP):
             ard_num_dims=self.pde.domain.ndim,
             eps=1e-4, interleaved=False)
         self.covar_module = gpytorch.kernels.ScaleKernel(self.base_kernel)
-        self.covar_module.base_kernel.register_constraint("raw_lengthscale",
-                            gpytorch.constraints.Interval(1e-2, 1))
+
         
     def forward(self, x):
         n = x.shape[-2]
@@ -61,23 +59,26 @@ class QEPsolver(gpytorch.models.ApproximateGP):
             if v.ndim == 3: v = v.mean(0)
         return m, v
 
-import wandb
+import wandb, wandb.wandb_run
 
 def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     run.define_metric('loss', summary='min')
     run.define_metric('RL2', summary='min')
-    run.define_metric('MAE', summary='min')
-    run.define_metric('MSE', summary='min')
-    run.define_metric('MAX', summary='min')
+    run.define_metric('RL1', summary='min')
+    run.define_metric('RLI', summary='min')
     torch.manual_seed(run.config.seed)
 
     pde.sampled_pts(*run.config.N_train)
 
     likelihood = gpytorch.likelihoods.QExponentialLikelihood(
         power=torch.tensor(run.config.power),
-        noise_constraint=gpytorch.constraints.Interval(1e-2, 1))
+        noise_constraint=gpytorch.constraints.Interval(*run.config.constraints_interval)
+    )
     likelihood.noise = torch.tensor(run.config.noise)
     model = QEPsolver(run.config.power, pde, run.config.num_inducing)
+    model.covar_module.base_kernel.register_constraint("raw_lengthscale",
+        gpytorch.constraints.Interval(*run.config.constraints_interval)
+    )
     model.covar_module.base_kernel.lengthscale = torch.tensor(run.config.lengthscale)
 
     run.summary['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
@@ -95,8 +96,9 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.X_db.shape[0])
 
     truth = torch.tensor(run.config.truth)
+    norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
 
-    for _ in range(run.config.train_iter):
+    for step in range(run.config.train_iter):
         variational_ngd_opt.zero_grad()
         hyperparameter_opt.zero_grad()
 
@@ -118,12 +120,26 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
                 model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
                 model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()),
             'solution': wandb.Image(solution.reshape(run.config.shape).unsqueeze(-1).numpy()),
-            'error': wandb.Image(diff.reshape(run.config.shape).unsqueeze(-1).numpy()),
-            'RL2': (diff.square().sum() / truth.square().sum()).sqrt(),
-            'MAE': diff.abs().mean(),
-            'MSE': diff.square().mean(),
-            'MAX': diff.abs().max(),
-        }, step=_)
+            'error': wandb.Image(diff.unsqueeze(-1).numpy()),
+            'RL2': (diff.square().sum() / norms[2]).sqrt(),
+            'RL1': diff.abs().sum() / norms[1],
+            'RLI': diff.abs().max() / norms[0],
+        }, step=step)
+        if step % run.config.save_freq == 0:
+            go.Figure(data=[
+                go.Surface(
+                    x=pde.X_domain[:,0].reshape(run.config.shape),
+                    y=pde.X_domain[:,1].reshape(run.config.shape),
+                    z=solution.reshape(run.config.shape),
+                    opacity=0.5, name='solution'),
+                go.Scatter3d(
+                    x=pde.X_domain[:,0],
+                    y=pde.X_domain[:,1],
+                    z=diff.flatten(),
+                    mode='markers', name='diff'),
+                ]).write_html(f'html/{run.group}/{run.id}.html',
+                           include_plotlyjs='cdn', full_html=False,
+                           div_id=f'{run.name}-{step}')
         loss.backward()
         variational_ngd_opt.step()
         hyperparameter_opt.step()
