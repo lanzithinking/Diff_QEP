@@ -12,13 +12,13 @@ from qEP_NGD import solve
 
 def main(args):
     """PDE definition for Burgers equation"""
-    alpha = 1.0
-    nu = 0.02
-    bdy_g = lambda x: -torch.sin(torch.pi * x[:, 0])\
-        *(x[:,-1]==0) + 0*(x[:,0]==1) + 0*(x[:,0]==-1)
-    rhs_f = lambda x: torch.zeros(x.shape[0])
-    domain = torch.tensor([[-1, 1], [0, 1]])
-    burger = Burger(alpha, nu, bdy_g, rhs_f, domain)
+    burger = Burger(
+        alpha=1.0, nu=0.1,
+        bdy_g = lambda x: -torch.sin(torch.pi * x[:, 0])\
+            *(x[:,-1]==0) + 0*(x[:,0]==1) + 0*(x[:,0]==-1),
+        rhs_f = lambda x: torch.zeros(x.shape[0]),
+        domain = torch.tensor([[-1, 1], [0, 1]])
+    )
 
     """solver configuration"""
     n = 24
@@ -31,31 +31,34 @@ def main(args):
             power=args.qEP,
             seed=args.seed,
             num_inducing=256,
-            lengthscale=[.2, .5],   # likelihood
-            noise=0.05,             # likelihood
+            constraints_interval=(1e-2, 1),
+            lengthscale=[.2, .5] if args.qEP>1.0 else [0.2, 0.2],
+            noise=0.02,             # likelihood
             vngd_lr=1e-2,           # optimizer NGD
             hyper_lr=1e-3,          # optimizer hyperparameters
-            train_iter=1001,
+            train_iter=5001,
+            save_freq=100,
             shape=(n, n+1),
             N_train=((n+1)**2, 100),
             N_test=((n+1)**2, 100),
             pde=burger.to_dict(),
-            truth=solve_Burgers(n, nu)[2, 1:-1, 1:].flatten().tolist()
+            truth=solve_Burgers(n, burger.nu)[2, 1:-1, 1:].flatten().tolist()
         )
     )
     solution = solve(burger, run).detach().cpu().flatten()
-    diff = solution - torch.tensor(run.config.truth)
+    truth = torch.tensor(run.config.truth)
+    diff = solution - truth
     go.Figure(data=[
         go.Surface(
             x=burger.X_domain[:,0].reshape(run.config.shape),
             y=burger.X_domain[:,1].reshape(run.config.shape),
-            z=torch.tensor(run.config.truth).reshape(run.config.shape),
+            z=truth.reshape(run.config.shape),
             opacity=0.5, name='truth'),
         go.Scatter3d(
             x=burger.X_domain[:,0],
             y=burger.X_domain[:,1],
             z=solution,
-            mode='markers', name=f'{args.qEP}-{args.seed}'),
+            mode='markers', name=run.name),
         go.Scatter3d(
             x=burger.X_domain[:,0],
             y=burger.X_domain[:,1],
@@ -68,11 +71,11 @@ def main(args):
                 xanchor="left", yanchor="top",
             ),
         )
-    ).write_html(f'html/Burger/{run.id}.html', include_plotlyjs='cdn', full_html=False)
-    run.summary['RL2'] = (diff.square().sum() / torch.tensor(run.config.truth).square().sum()).sqrt()
-    run.summary['MAE'] = diff.abs().mean()
-    run.summary['MSE'] = diff.square().mean()
-    run.summary['MAX'] = diff.abs().max()
+    ).write_html(f'html/{run.group}/{run.id}.html', include_plotlyjs='cdn',
+                 full_html=False, div_id=f'{run.name}-{run.config.train_iter}')
+    run.summary['RL2'] = (diff.square().sum() / truth.square().sum()).sqrt()
+    run.summary['RL1'] = diff.abs().sum() / truth.abs().sum()
+    run.summary['RLI'] = diff.abs().max() / truth.abs().max()
     run.finish()
 
 
