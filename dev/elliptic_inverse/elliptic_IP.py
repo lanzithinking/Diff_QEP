@@ -22,7 +22,7 @@ class Elliptic_Inverse(object):
         self.domain = domain
         self.dim = self.domain.shape[0]
 
-    def sampled_pts(self, N_domain, N_boundary, N_observation=0, sampled_type='grid'):
+    def sampled_pts(self, N_domain, N_boundary, N_observation=0, obs_cond=None, sampled_type='grid'):
         Xd, Xb = sampled_pts_grid(N_domain, N_boundary, self.domain, time_dependent=False)
         if sampled_type == 'random':
             Xd += torch.randn(*Xd.shape) * 1e-2
@@ -38,6 +38,11 @@ class Elliptic_Inverse(object):
         self.bdy_g = self.bdy(self.X_boundary)
         self.obs_i = torch.ones(self.Nd).multinomial(self.No) if self.No>0 else  torch.zeros(self.Nd).bool() # index for observation points
         self.obs_p = self.X_domain[self.obs_i]
+        if self.No>0 and callable(obs_cond):
+            cond = obs_cond(self.obs_p)
+            self.obs_p = self.obs_p[cond]
+            self.obs_i = self.obs_i[cond]
+            self.No = cond.sum().item()
         if self.sol is None:
             self.obs_v = torch.tensor([])
         else:

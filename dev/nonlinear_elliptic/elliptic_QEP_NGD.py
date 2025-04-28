@@ -4,14 +4,14 @@ import os, argparse
 import random
 import numpy as np
 import torch
-from matplotlib import cm
 from matplotlib import pyplot as plt
+import timeit
 
 # gpytorch imports
 import sys
 sys.path.insert(0,'../GPyTorch')
 import gpytorch
-from linear_operator.operators import CatLinearOperator#, DiagLinearOperator#, MaskedLinearOperator
+# from linear_operator.operators import CatLinearOperator#, DiagLinearOperator#, MaskedLinearOperator
 
 from elliptic_PDE import *
 
@@ -47,6 +47,16 @@ def main(seed=2025):
     # elliptic._init_sol()
     elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
     lims = torch.from_numpy(domain.T)
+    
+    # plot truth
+    true_solution = truth(elliptic.X_domain.type(torch.float))
+    # N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
+    # plt.figure(figsize=(6,5))
+    # plt.tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(true_solution.reshape((N_pts,)*2))
+    # plt.title('True Solution', fontsize=20)
+    os.makedirs('./results', exist_ok=True)
+    # plt.savefig(os.path.join('./results', 'true_solution_elliptic.png'), bbox_inches='tight')
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -134,13 +144,8 @@ def main(seed=2025):
     model = model.to(device)
     likelihood = likelihood.to(device)
     
-    # training
-    training_iter = 5000
-    
-    
-    # Find optimal model hyperparameters
-    model.train()
-    likelihood.train()
+    # "Loss" for QEPs - the marginal log likelihood
+    mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
     
     # Use the adam optimizer
     variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr=0.01)
@@ -155,9 +160,18 @@ def main(seed=2025):
     #     # {'params': likelihood.parameters()},
     # ])#, lr=lr, momentum=0.9, nesterov=True, weight_decay=0)
     
-    # "Loss" for QEPs - the marginal log likelihood
-    mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
+    # training
+    training_iter = 1000
     
+    # Find optimal model hyperparameters
+    model.train()
+    likelihood.train()
+    
+    loss_list = []
+    RLE1_list = []
+    RLE2_list = []
+    RLEi_list = []
+    time_ = timeit.default_timer()
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
         hyperparameter_optimizer.zero_grad()
@@ -171,16 +185,54 @@ def main(seed=2025):
             loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, new_cov, power=output.power), 
                         torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/elliptic_X.shape[0]
         loss.backward()
+        variational_ngd_optimizer.step()
+        hyperparameter_optimizer.step()
+        # u0 = output.mean.detach().clone()
+        # linrz = model.pde.linearization(u0)
+        loss_list.append(loss.item())
+        diff = true_solution - elliptic.extract_solution(u0)[0][0].detach().cpu()
+        RLE1_list.append((diff.abs().sum()/true_solution.abs().sum()).item())
+        RLE2_list.append((diff.square().sum().sqrt()/true_solution.square().sum().sqrt()).item())
+        RLEi_list.append((diff.abs().max()/true_solution.abs().max()).item())
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
             i + 1, training_iter, loss.item(),
             model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
             model.covar_module.base_kernel.lengthscale.squeeze()[1].mean(),
             likelihood.noise.item()
         ))
-        variational_ngd_optimizer.step()
-        hyperparameter_optimizer.step()
-        # u0 = output.mean.detach().clone()
-        # linrz = model.pde.linearization(u0)
+        
+        # if (i+1)%100==0:
+        #     pred_m, pred_v = output.mean, output.variance
+        #     # plot
+        #     fig, axes = plt.subplots(1,3, figsize=(20,5))
+        #     N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
+        #     # solution
+        #     u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
+        #     axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
+        #     elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
+        #     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+        #     axes.flat[0].autoscale(False)
+        #     axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
+        #     # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+        #     axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+        #     # error
+        #     # e = elliptic.loss(pred_m, power=output.power)[1].detach().cpu()
+        #     # if e.ndim>1: e = e.mean(0)
+        #     e = u - true_solution
+        #     axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+        #     elliptic.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
+        #     # axes.flat[1].set_title('Residual')
+        #     axes.flat[1].set_title('Error (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+        #     # uncertainty
+        #     v = elliptic.extract_solution(pred_v)[0][0].detach().cpu()
+        #     axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
+        #     elliptic.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
+        #     axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+        #     # save
+        #     plt.savefig('./results/elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_iter'+str(i+1)+'.png', bbox_inches='tight')
+        
+    time_ = timeit.default_timer()-time_
+    print('Time used: {}'.format(time_))
     
     # Set into eval mode
     model.eval()
@@ -195,47 +247,64 @@ def main(seed=2025):
     #     pred_m, pred_v = model.predict(elliptic_X)
     pred_m, pred_v = output.mean, output.variance
     
-    # plot
-    fig, axes = plt.subplots(1,3, figsize=(20,5))
-    N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
     
-    # import os
-    os.makedirs('./results', exist_ok=True)
-    # import matplotlib.pyplot as plt
-    # TODO: add truth
-    # solution
-    u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
-    elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
-    induc_pts = model.variational_strategy.inducing_points.detach().cpu()
-    axes.flat[0].autoscale(False)
-    axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
-    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('Solution')
-    # error
-    # e = elliptic.loss(pred_m, power=output.power)[1].detach().cpu()
-    # if e.ndim>1: e = e.mean(0)
-    e = u - truth(elliptic.X_domain.type(torch.float))
-    elliptic.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
-    # axes.flat[1].set_title('Residual')
-    axes.flat[1].set_title('Error')
-    # uncertainty
-    v = elliptic.extract_solution(pred_v)[0][0].detach().cpu()
-    elliptic.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
-    axes.flat[2].set_title('Uncertainty')
-    # save
-    plt.savefig('./results/elliptic_QEP_q'+str(POWER.cpu().item())+'_NGD.png', bbox_inches='tight')
+    # # import os
+    # os.makedirs('./results', exist_ok=True)
+    # # import matplotlib.pyplot as plt
+    # # plot
+    # fig, axes = plt.subplots(1,3, figsize=(20,5))
+    # N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
+    # # solution
+    # u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
+    # axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
+    # induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+    # axes.flat[0].autoscale(False)
+    # axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
+    # # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+    # axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # error
+    # # e = elliptic.loss(pred_m, power=output.power)[1].detach().cpu()
+    # # if e.ndim>1: e = e.mean(0)
+    # e = u - true_solution
+    # axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])
+    # # axes.flat[1].set_title('Residual')
+    # axes.flat[1].set_title('Error (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # uncertainty
+    # v = elliptic.extract_solution(pred_v)[0][0].detach().cpu()
+    # axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[2])
+    # axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # save
+    # plt.savefig('./results/elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
+    
+    # summarize errors
+    print('Relative error in L1 norm: {}'.format(RLE1_list[-1]))
+    print('Relative error in L2 norm: {}'.format(RLE2_list[-1]))
+    print('Relative error in Linf norm: {}'.format(RLEi_list[-1]))
+    
+    # save to file
+    data = np.array([RLE1_list, RLE2_list, RLEi_list])
+    np.save(os.path.join('./results','elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.npy'), data)
+    stats = np.array([RLE1_list[-1], RLE2_list[-1], RLEi_list[-1], time_])
+    stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
+    header = ['seed', 'Method', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    f_name = os.path.join('./results','elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
+    with open(f_name,'ab') as f:
+        np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
     
 if __name__ == '__main__':
-    main()
-    # n_seed = 10; i=0; n_success=0; n_failure=0
-    # while n_success < n_seed and n_failure < 10* n_seed:
-    #     seed_i=2024+i*10
-    #     try:
-    #         print("Running for seed %d ...\n"% (seed_i))
-    #         main(seed=seed_i)
-    #         n_success+=1
-    #     except Exception as e:
-    #         print(e)
-    #         n_failure+=1
-    #         pass
-    #     i+=1
+    # main()
+    n_seed = 10; i=0; n_success=0; n_failure=0
+    while n_success < n_seed and n_failure < 10* n_seed:
+        seed_i=2025+i*10
+        try:
+            print("Running for seed %d ...\n"% (seed_i))
+            main(seed=seed_i)
+            n_success+=1
+        except Exception as e:
+            print(e)
+            n_failure+=1
+            pass
+        i+=1

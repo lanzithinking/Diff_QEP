@@ -88,4 +88,5 @@ class Nonlinear_Elliptic(object):
         if ax is None:
             ax = plt.gca()
         ctf = ax.contourf(x, y , u, **kwargs)
-        plt.colorbar(ctf, ax=ax)
+        clb = plt.colorbar(ctf, ax=ax)
+        clb.ax.tick_params(labelsize = ax.yaxis.get_tick_params()['labelsize'])

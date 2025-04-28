@@ -4,7 +4,6 @@ import os, argparse
 import random
 import numpy as np
 import torch
-from matplotlib import cm
 from matplotlib import pyplot as plt
 
 # gpytorch imports
@@ -14,10 +13,11 @@ import gpytorch
 # from linear_operator.operators import DiagLinearOperator#, MaskedLinearOperator
 
 from burger_PDE import *
+from burger_CHFD import *
 
 def main(seed=2025):
     parser = argparse.ArgumentParser()
-    parser.add_argument('power', nargs='?', type=float, default=1.5)
+    parser.add_argument('power', nargs='?', type=float, default=1.0)
     args = parser.parse_args()
 
     # Setting manual seed for reproducibility
@@ -36,7 +36,7 @@ def main(seed=2025):
     
     # generate data
     alpha = 1.0
-    nu = 0.02
+    nu = 0.1
     rhs = lambda x: torch.zeros(x.shape[0], device=device)
     bdy = lambda x: (-torch.sin(torch.pi*x[:,:-1].squeeze()) * (x[:,-1]==0) + 0*((x[:,0]==1)+(x[:,0]==-1))).to(device)
     # bdy = lambda x: (-torch.sin(torch.pi*x[:,:-1].squeeze()) * (x[:,-1].abs()<2*torch.finfo(torch.float32).eps)).to(device)
@@ -47,6 +47,12 @@ def main(seed=2025):
     # burger._init_sol()
     burger_X = torch.cat([burger.X_domain,burger.X_boundary]).type(torch.float).to(device)
     lims = torch.from_numpy(domain.T)
+    
+    # solve by finite difference
+    N_pts = int(np.sqrt(burger.Nd+burger.Nb))-2
+    txu = solve_Burgers(N_pts, nu)
+    txu = txu[:, 1:-1, 1:]
+    u_FD = txu[2]
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -119,16 +125,16 @@ def main(seed=2025):
     # likelihood = gpytorch.likelihoods.MultitaskQExponentialLikelihood(num_tasks=burger.dim*2, power=POWER)  # Value + Derivative
     # likelihood.expected_log_prob = lambda target, input: -burger.loss(input.mean, input.power)[0]
     # likelihood.expected_log_prob = lambda target, input: -burger.loss(input.rsample(torch.Size([10])), input.power)[0]
-    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval(1e-5,1.0))
-    likelihood.noise = torch.tensor(.01)
+    likelihood = gpytorch.likelihoods.QExponentialLikelihood(power=POWER, noise_constraint=gpytorch.constraints.Interval({0.02:1e-5,0.1:1e-2}[nu],1.0))
+    likelihood.noise = torch.tensor({0.02:0.002,0.1:0.02}[nu])
     model = QEPsolver(pde=burger)#, likelihood=likelihood)
-    model.covar_module.base_kernel.lengthscale = torch.tensor([.2,.5] if args.power>1.0 else [0.1, 0.2])
+    model.covar_module.base_kernel.lengthscale = torch.tensor([.2,.5] if args.power>1.0 else [{0.02:0.1,0.1:0.2}[nu], 0.2])
     # set device
     model = model.to(device)
     likelihood = likelihood.to(device)
     
     # training
-    training_iter = 1000
+    training_iter = 5000
     
     
     # Find optimal model hyperparameters
@@ -136,7 +142,7 @@ def main(seed=2025):
     likelihood.train()
     
     # Use the adam optimizer
-    variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr=0.005)
+    variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr={0.02:0.005,0.1:0.01}[nu])
     hyperparameter_optimizer = torch.optim.Adam([
         {'params': model.hyperparameters()},
         {'params': likelihood.parameters()},
@@ -151,6 +157,7 @@ def main(seed=2025):
     # "Loss" for QEPs - the marginal log likelihood
     mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
     
+    os.makedirs('./results', exist_ok=True)
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
         hyperparameter_optimizer.zero_grad()
@@ -174,6 +181,21 @@ def main(seed=2025):
         hyperparameter_optimizer.step()
         # u0 = output.mean.detach().clone()
         # linrz = model.pde.linearization(u0)
+        
+        # if (i+1)%100==0:
+        #     # plot
+        #     plt.figure(figsize=(6,5))
+        #     N_pts = int(np.sqrt(burger.Nd+burger.Nb))-2
+        #     # solution
+        #     u = burger.extract_solution(u0)[0][0].detach().cpu()
+        #     plt.tick_params(axis='both', which='major', labelsize=15)
+        #     burger.plot_solution(u.reshape((N_pts,N_pts+1)))#, levels=50)
+        #     induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+        #     plt.autoscale(False)
+        #     plt.scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
+        #     plt.title('Iteration '+str(i+1)+' (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+        #     # save
+        #     plt.savefig('./results/burger_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_iter'+str(i+1)+'.png', bbox_inches='tight')
     
     # Set into eval mode
     model.eval()
@@ -189,14 +211,42 @@ def main(seed=2025):
     #     pred_m, pred_v = model.predict(burger_X)
     pred_m, pred_v = output.mean, output.variance
     
-    # plot
-    fig, axes = plt.subplots(1,3, figsize=(20,5))
-    N_pts = int(np.sqrt(burger.Nd+burger.Nb))-2
     
     # import os
     os.makedirs('./results', exist_ok=True)
     # import matplotlib.pyplot as plt
-    # TODO: add truth
+    # plot
+    fig, axes = plt.subplots(1,3, figsize=(20,5))
+    N_pts = int(np.sqrt(burger.Nd+burger.Nb))-2
+    # solution
+    u = burger.extract_solution(pred_m)[0][0].detach().cpu()
+    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
+    burger.plot_solution(u.reshape((N_pts,N_pts+1)), ax=axes.flat[0])#, levels=50)
+    induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+    axes.flat[0].autoscale(False)
+    axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
+    # msk = ((induc_pts>=lims[0]) * (induc_pts<=lims[1])).all(-1)
+    # axes.flat[0].scatter(induc_pts[msk,0],induc_pts[msk,1], marker='x')
+    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+    axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # error
+    # e = burger.loss(pred_m, power=output.power)[1].detach().cpu()
+    # if e.ndim>1: e = e.mean(0)
+    e = u - u_FD.flatten()
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    burger.plot_solution(e.reshape((N_pts,N_pts+1)), ax=axes.flat[1])#, levels=50)
+    axes.flat[1].set_title('Error (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # uncertainty
+    v = burger.extract_solution(pred_v)[0][0].detach().cpu()
+    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
+    burger.plot_solution(v.reshape((N_pts,N_pts+1)), ax=axes.flat[2])#, levels=50)
+    axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # save
+    plt.savefig('./results/burger_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
+    
+    
+    fig, axes = plt.subplots(1,2, figsize=(14,5))
+    N_pts = int(np.sqrt(burger.Nd+burger.Nb))-2
     # solution
     u = burger.extract_solution(pred_m)[0][0].detach().cpu()
     axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
@@ -208,19 +258,20 @@ def main(seed=2025):
     # axes.flat[0].scatter(induc_pts[msk,0],induc_pts[msk,1], marker='x')
     # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
     axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
-    # error
-    e = burger.loss(pred_m, power=output.power)[1].detach().cpu()
-    if e.ndim>1: e = e.mean(0)
-    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
-    burger.plot_solution(e.reshape((N_pts,N_pts+1)), ax=axes.flat[1], levels=50)
-    axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # error
+    # # e = burger.loss(pred_m, power=output.power)[1].detach().cpu()
+    # # if e.ndim>1: e = e.mean(0)
+    # e = u - u_FD.flatten()
+    # axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    # burger.plot_solution(e.reshape((N_pts,N_pts+1)), ax=axes.flat[1], levels=50)
+    # axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # uncertainty
     v = burger.extract_solution(pred_v)[0][0].detach().cpu()
-    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
-    burger.plot_solution(v.reshape((N_pts,N_pts+1)), ax=axes.flat[2], levels=50)
-    axes.flat[2].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    burger.plot_solution(v.reshape((N_pts,N_pts+1)), ax=axes.flat[1], levels=50)
+    axes.flat[1].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
     # save
-    plt.savefig('./results/burger_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
+    plt.savefig('./results/burger1_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
     
 if __name__ == '__main__':
     main()

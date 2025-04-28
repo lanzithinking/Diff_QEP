@@ -4,7 +4,6 @@ import os, argparse
 import random
 import numpy as np
 import torch
-from matplotlib import cm
 from matplotlib import pyplot as plt
 
 # gpytorch imports

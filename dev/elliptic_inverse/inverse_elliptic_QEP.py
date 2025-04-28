@@ -4,8 +4,8 @@ import os, argparse
 import random
 import numpy as np
 import torch
-from matplotlib import cm
 from matplotlib import pyplot as plt
+import timeit
 
 # gpytorch imports
 import sys
@@ -24,11 +24,14 @@ def main(seed=2025):
 
     # Setting manual seed for reproducibility
     # seed=2025
+    os.environ['PYTHONHASHSEED'] = str(seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    # torch.backends.cudnn.deterministic = True
+    # torch.backends.cudnn.benchmark = False
     
     # set device
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -44,18 +47,20 @@ def main(seed=2025):
     rhs = lambda x: torch.ones(x.shape[:-1], device=device)
     domain=np.array([[0, 1], [0, 1]])
     N_dom, N_bdy, N_obs = 400, 100, 100
+    obs_cond = lambda x: (x-torch.tensor([.5,.5])).square().sum(-1)<=.4**2
     elliptic = Elliptic_Inverse(gamma, bdy, rhs, domain, solution)
-    elliptic.sampled_pts(N_dom, N_bdy, N_obs)
+    elliptic.sampled_pts(N_dom, N_bdy, N_obs, obs_cond)
     elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
     lims = torch.from_numpy(domain.T)
     
     # # plot truth
-    # true_inverse = truth(elliptic.X_domain)
+    true_inverse = truth(elliptic.X_domain)
     # N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
     # plt.figure(figsize=(6,5))
     # plt.tick_params(axis='both', which='major', labelsize=15)
     # elliptic.plot_solution(true_inverse.reshape((N_pts,)*2))
     # plt.title('True Inverse Solution', fontsize=20)
+    # os.makedirs('./results', exist_ok=True)
     # plt.savefig(os.path.join('./results', 'true_inverse_elliptic.png'), bbox_inches='tight')
     
     # Define model
@@ -157,6 +162,10 @@ def main(seed=2025):
     # likelihood.train()
     
     loss_list = []
+    RLE1_list = []
+    RLE2_list = []
+    RLEi_list = []
+    time_ = timeit.default_timer()
     for i in range(training_iter):
         optimizer.zero_grad()
         with gpytorch.settings.cholesky_jitter(double_value=1e-4):
@@ -175,6 +184,10 @@ def main(seed=2025):
         # u0 = output.mean.detach().clone()
         # linrz = model.pde.linearization(u0)
         loss_list.append(loss.item())
+        diff = true_inverse - elliptic.extract_solution(u0)[0][-2].detach().cpu()
+        RLE1_list.append((diff.abs().sum()/true_inverse.abs().sum()).item())
+        RLE2_list.append((diff.square().sum().sqrt()/true_inverse.square().sum().sqrt()).item())
+        RLEi_list.append((diff.abs().max()/true_inverse.abs().max()).item())
         if i==0:
             min_loss = loss_list[-1]
             optim_model = model.state_dict()
@@ -190,6 +203,8 @@ def main(seed=2025):
             model.covar_module.base_kernel.lengthscale.squeeze()[1].mean(),
             model.likelihood.noise.item()
         ))
+    time_ = timeit.default_timer()-time_
+    print('Time used: {}'.format(time_))
     
     # save model
     os.makedirs('./results', exist_ok=True)
@@ -242,7 +257,22 @@ def main(seed=2025):
     axes.flat[2].scatter(model.pde.obs_p[:,0],model.pde.obs_p[:,1], marker='o', color='r')
     axes.flat[2].set_title('Uncertainty of Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=14)
     # save
-    plt.savefig(os.path.join('./results', 'inverse_elliptic_QEP_q'+str(POWER.cpu().item())+'.png'), bbox_inches='tight')    
+    plt.savefig(os.path.join('./results', 'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.png'), bbox_inches='tight')    
+    
+    # summarize errors
+    print('Relative error in L1 norm: {}'.format(RLE1_list[-1]))
+    print('Relative error in L2 norm: {}'.format(RLE2_list[-1]))
+    print('Relative error in Linf norm: {}'.format(RLEi_list[-1]))
+    
+    # # save to file
+    # data = np.array([RLE1_list, RLE2_list, RLEi_list])
+    # np.save(os.path.join('./results','inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.npy'), data)
+    # stats = np.array([RLE1_list[-1], RLE2_list[-1], RLEi_list[-1], time_])
+    # stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
+    # header = ['seed', 'Method', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    # f_name = os.path.join('./results','inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.txt')
+    # with open(f_name,'ab') as f:
+    #     np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
     
 if __name__ == '__main__':
     main()
