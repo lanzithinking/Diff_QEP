@@ -8,7 +8,6 @@ from burger.burger_CH_transform import solve_Burgers
 
 from pinn import PINN, solve
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 
 def loss(self:Burger, model:PINN):
     """ loss function for Burger PDE """
@@ -48,6 +47,7 @@ def main(args):
                 'in_features': 2,
                 },
             train_iter=5001,
+            save_freq=1000,
             shape=(n, n+1),
             N_train=((n+1)**2, 100),
             N_test=((n+1)**2, 100),
@@ -57,46 +57,36 @@ def main(args):
         )
     )
     solution = solve(burger, run).detach().squeeze()
-    diff = (solution - torch.tensor(run.config.truth))
-    run.summary["solution"] = diff.numpy().tolist()
-    run.summary['RL2'] = (diff.square().sum() /
-        torch.tensor(run.config.truth).square().sum()).sqrt()
-    run.summary['MAE'] = diff.abs().mean()
-    run.summary['MSE'] = diff.square().mean()
-    run.summary['MAX'] = diff.abs().max()
-
-    fig = make_subplots(rows=1, cols=2,
-            subplot_titles=['solution', 'error'],
-            horizontal_spacing=0.15)
-    fig.add_trace(
-        go.Contour(
-            x=torch.linspace(*burger.domain[0], n+2)[1:-1],
-            y=torch.linspace(*burger.domain[1], n+2)[1:],
-            z=solution.reshape(run.config.shape).T,
-            zmin=-1, zmax=1,
-            name=run.name, colorscale='Viridis',
-            colorbar=dict(x=0.425, len=1, thickness=10)),
-        row=1, col=1)
-    fig.add_trace(
-        go.Contour(
-            x=torch.linspace(*burger.domain[0], n+2)[1:-1],
-            y=torch.linspace(*burger.domain[1], n+2)[1:],
-            z=diff.reshape(run.config.shape).T,
-            name='error', colorscale='jet',
-            colorbar=dict(x=1.0, len=1, thickness=10)),
-        row=1, col=2)
-    fig.update_layout(
-        margin=dict(l=0, r=0, t=20, b=0),
-        coloraxis_showscale=True,
-    )
-
-    fig.update_xaxes(title_text=burger.vars[0], range=[burger.domain[0][0], burger.domain[0][1]], title_standoff=1, row=1, col=1)
-    fig.update_xaxes(title_text=burger.vars[0], range=[burger.domain[0][0], burger.domain[0][1]], title_standoff=1, row=1, col=2)
-    fig.update_yaxes(title_text=burger.vars[1], range=[burger.domain[1][0], burger.domain[1][1]], title_standoff=1, row=1, col=1)
-    fig.update_yaxes(title_text=burger.vars[1], range=[burger.domain[1][0], burger.domain[1][1]], title_standoff=1, row=1, col=2)
-
-    fig.write_html(f'html/Burger/{run.id}.html', include_plotlyjs='cdn',
-                  full_html=False, div_id=run.name)
+    truth = torch.tensor(run.config.truth)
+    diff = solution - truth
+    go.Figure(data=[
+        go.Surface(
+            x=burger.X_domain[:,0].reshape(run.config.shape),
+            y=burger.X_domain[:,1].reshape(run.config.shape),
+            z=truth.reshape(run.config.shape),
+            opacity=0.5, name='truth'),
+        go.Scatter3d(
+            x=burger.X_domain[:,0],
+            y=burger.X_domain[:,1],
+            z=solution,
+            mode='markers', name=run.name),
+        go.Scatter3d(
+            x=burger.X_domain[:,0],
+            y=burger.X_domain[:,1],
+            z=diff.flatten(),
+            mode='markers', name='diff'),
+    ],
+        layout=go.Layout(
+            legend=dict(
+                x=0, y=1, orientation="h",
+                xanchor="left", yanchor="top",
+            ),
+        )
+    ).write_html(f'html/{run.group}/{run.id}.html', include_plotlyjs='cdn',
+                 full_html=False, div_id=f'{run.name}-{run.config.train_iter}')
+    run.summary['RL2'] = (diff.square().sum() / truth.square().sum()).sqrt()
+    run.summary['RL1'] = (diff.abs().sum() / truth.abs().sum())
+    run.summary['RLI'] = (diff.abs().max() / truth.abs().max())
     run.finish()
 
 if __name__ == "__main__":
