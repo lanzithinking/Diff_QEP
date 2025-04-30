@@ -1,4 +1,6 @@
 import torch, wandb.wandb_run
+import os, pandas as pd
+import plotly.graph_objects as go
 
 
 torch.set_default_dtype(torch.float64)
@@ -34,11 +36,13 @@ class PINN(torch.nn.Module):
 from PDEbase import PDE
 
 def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
+    os.makedirs(f'csv/{run.group}', exist_ok=True)
+    os.makedirs(f'html/{run.group}', exist_ok=True)
+
     run.define_metric('loss', summary='min')
     run.define_metric('RL2', summary='min')
-    run.define_metric('MAE', summary='min')
-    run.define_metric('MSE', summary='min')
-    run.define_metric('MAX', summary='min')
+    run.define_metric('RL1', summary='min')
+    run.define_metric('RLI', summary='min')
     torch.manual_seed(run.config.seed)
 
     pde.sampled_pts(*run.config.N_train)
@@ -51,21 +55,45 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     model.train()
 
     truth = torch.tensor(run.config.truth).reshape(run.config.shape)
+    norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
+    df = pd.DataFrame(index=range(run.config.train_iter),
+        columns=[ 'power', 'seed', 'loss', 'RL2', 'RL1', 'RLI' ])
+    df['power'] = run.config.power
+    df['seed'] = run.config.seed
 
-    for _ in range(run.config.train_iter):
+    for step in range(run.config.train_iter):
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
         solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape)
         diff = solution - truth
+        df.loc[step, 'loss'] = loss.item()
+        df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
+        df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
+        df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
+        df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
         run.log({
             "loss": loss.item(),
             "solution": wandb.Image(solution.unsqueeze(-1).numpy()),
             "error": wandb.Image(diff.unsqueeze(-1).numpy()),
-            'RL2': (diff.square().sum() / truth.square().sum()).sqrt(),
-            'MAE': diff.abs().mean(),
-            'MSE': diff.square().mean(),
-            'MAX': diff.abs().max(),
-        }, step=_)
+            'RL2': df.loc[step, 'RL2'],
+            'RL1': df.loc[step, 'RL1'],
+            'RLI': df.loc[step, 'RLI'],
+        }, step=step)
+        if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
+            go.Figure(data=[
+                go.Surface(
+                    x=pde.X_domain[:,0].detach().reshape(run.config.shape),
+                    y=pde.X_domain[:,1].detach().reshape(run.config.shape),
+                    z=solution,
+                    opacity=0.5, name='solution'),
+                go.Scatter3d(
+                    x=pde.X_domain[:,0].detach(),
+                    y=pde.X_domain[:,1].detach(),
+                    z=diff.flatten(),
+                    mode='markers', name='diff'),
+            ]).write_html(f'html/{run.group}/{run.id}.html',
+                           include_plotlyjs='cdn', full_html=False,
+                           div_id=f'{run.name}-{step}')
         loss.backward()
         optimizer.step()
 
