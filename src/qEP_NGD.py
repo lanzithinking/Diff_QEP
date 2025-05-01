@@ -1,14 +1,17 @@
 "Solve PDE with Q-Exponential Process"
 
-import sys, torch
-from PDEbase import PDE
+import os, sys
+import torch, pandas as pd
+import plotly.graph_objects as go
+import wandb.wandb_run
+
 
 torch.set_default_dtype(torch.float64)
 
 sys.path.insert(0, 'GPyTorch')
 import gpytorch
 from linear_operator.operators import DiagLinearOperator
-import plotly.graph_objects as go
+from PDEbase import PDE
 
 class QEPsolver(gpytorch.models.ApproximateGP):
     def __init__(self, power:float, pde:PDE, num_inducing:int):
@@ -59,9 +62,11 @@ class QEPsolver(gpytorch.models.ApproximateGP):
             if v.ndim == 3: v = v.mean(0)
         return m, v
 
-import wandb, wandb.wandb_run
 
 def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
+    os.makedirs(f'csv/{run.group}', exist_ok=True)
+    os.makedirs(f'html/{run.group}', exist_ok=True)
+
     run.define_metric('loss', summary='min')
     run.define_metric('RL2', summary='min')
     run.define_metric('RL1', summary='min')
@@ -97,6 +102,10 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
 
     truth = torch.tensor(run.config.truth)
     norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
+    df = pd.DataFrame(index=range(run.config.train_iter),
+        columns=[ 'power', 'seed', 'loss', 'noise', 'RL2', 'RL1', 'RLI' ])
+    df['power'] = run.config.power
+    df['seed'] = run.config.seed
 
     for step in range(run.config.train_iter):
         variational_ngd_opt.zero_grad()
@@ -113,6 +122,12 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
                         torch.cat([model.pde.rhs, model.pde.bdy], -1)).sum()
         solution = pde.extract_solution(output.mean, None)[0][0].detach()
         diff = (solution - truth).reshape(run.config.shape)
+        df.loc[step, 'loss'] = loss.item()
+        df.loc[step, 'noise'] = likelihood.noise.item()
+        df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
+        df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
+        df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
+        df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
         run.log({
             'loss': loss.item(),
             'noise': likelihood.noise.item(),
@@ -121,11 +136,11 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
                 model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()),
             'solution': wandb.Image(solution.reshape(run.config.shape).unsqueeze(-1).numpy()),
             'error': wandb.Image(diff.unsqueeze(-1).numpy()),
-            'RL2': (diff.square().sum() / norms[2]).sqrt(),
-            'RL1': diff.abs().sum() / norms[1],
-            'RLI': diff.abs().max() / norms[0],
+            'RL2': df.loc[step, 'RL2'],
+            'RL1': df.loc[step, 'RL1'],
+            'RLI': df.loc[step, 'RLI'],
         }, step=step)
-        if step % run.config.save_freq == 0:
+        if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
             go.Figure(data=[
                 go.Surface(
                     x=pde.X_domain[:,0].reshape(run.config.shape),
