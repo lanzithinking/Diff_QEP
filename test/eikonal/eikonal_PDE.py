@@ -1,4 +1,5 @@
-import torch
+import sys, torch
+sys.path.insert(0, 'src')
 from PDEbase import PDE
 
 class Eikonal(PDE):
@@ -12,6 +13,8 @@ class Eikonal(PDE):
         self.rhs_f = rhs_f
         self.bdy_g = bdy_g
         self.domain = domain
+        self.time_dependent = False
+        self.num_u_diff = 5 # u, u_x, u_y, u_xx, u_yy
 
     def lhs(self, u):
         """ |∇u(x)|² - ε·Δu(x) """
