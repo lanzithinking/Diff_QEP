@@ -10,8 +10,10 @@ class PDE(object):
     num_u_diff : int = 0
     vars : list = None
     domain : torch.Tensor = None
-    rhs_f = None
-    bdy_g = None
+    rhs_f : callable = None
+    bdy_g : callable = None
+    rhs : torch.Tensor = None
+    bdy : torch.Tensor = None
     time_dependent = False
 
     def __init__(self):

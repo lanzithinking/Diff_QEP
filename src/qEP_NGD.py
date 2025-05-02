@@ -119,7 +119,7 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
                                     u0, linrz, model.base_kernel._interleaved)
             loss = -mll(gpytorch.distributions.MultivariateQExponential(m,
                             DiagLinearOperator(v.diagonal()), power=output.power),
-                        torch.cat([model.pde.rhs, model.pde.bdy], -1)).sum()
+                        torch.cat([model.pde.rhs, model.pde.bdy], dim=-1)).sum()
         solution = pde.extract_solution(output.mean, None)[0][0].detach()
         diff = (solution - truth).reshape(run.config.shape)
         df.loc[step, 'loss'] = loss.item()
