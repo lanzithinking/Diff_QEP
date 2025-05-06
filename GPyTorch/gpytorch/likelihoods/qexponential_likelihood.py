@@ -86,6 +86,9 @@ class _QExponentialLikelihoodBase(Likelihood):
         if num_event_dim > 1 and not self.miu:
             res = res.sum(list(range(-1, -num_event_dim, -1)))
 
+        if 'reduction' in kwargs:
+            res = eval('res.'+kwargs.pop('reduction'))
+
         return res
 
     def forward(self, function_samples: Tensor, *params: Any, **kwargs: Any) -> QExponential:
