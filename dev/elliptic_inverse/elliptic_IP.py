@@ -36,7 +36,7 @@ class Elliptic_Inverse(object):
         self.No = N_observation
         self.rhs_f = self.rhs(self.X_domain)
         self.bdy_g = self.bdy(self.X_boundary)
-        self.obs_i = torch.ones(self.Nd).multinomial(self.No) if self.No>0 else  torch.zeros(self.Nd).bool() # index for observation points
+        self.obs_i = torch.ones(self.Nd).multinomial(self.No, generator=torch.Generator().manual_seed(2025)) if self.No>0 else  torch.zeros(self.Nd).bool() # index for observation points
         self.obs_p = self.X_domain[self.obs_i]
         if self.No>0 and callable(obs_cond):
             cond = obs_cond(self.obs_p)
@@ -46,7 +46,7 @@ class Elliptic_Inverse(object):
         if self.sol is None:
             self.obs_v = torch.tensor([])
         else:
-            self.obs_v = self.sol(self.obs_p)
+            self.obs_p, self.obs_v = self.sol(self.obs_p)
             self.obs_v += self.gamma * torch.randn(*self.obs_v.shape, device=self.obs_v.device)
         
     def loss(self, mu, power=2.0):

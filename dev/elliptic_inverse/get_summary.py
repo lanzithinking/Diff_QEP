@@ -10,12 +10,13 @@ algs=['q='+str(i) for i in qs]
 num_algs=len(algs)
 
 # set the format
-folder = './summary'
-header = ('Method', 'RLE1', 'REL2', 'RLEinf', 'time')
+n_obs = 200
+folder = './summary/obs'+str(n_obs)
+header = ('Method', 'ERR1', 'ERR2', 'ERRinf', 'RLE1', 'REL2', 'RLEinf', 'time')
 incl_header = True
-fmt = ('%s',)+('%.4f',)*4
+fmt = ('%s',)+('%.4f',)*7
 # obtain results
-formats = ('i4','S20')+('f4',)*4
+formats = ('i4','S20')+('f4',)*7
 
 for j in range(num_algs):
     f_read=np.loadtxt(os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(qs[j],1))+'_NGD.txt'), delimiter=',', dtype={'names':('seed',)+header,'formats':formats})

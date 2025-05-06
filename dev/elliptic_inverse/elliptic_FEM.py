@@ -7,18 +7,20 @@ import matplotlib.pyplot as plt
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import spsolve
 
-def solution(query_pts=None, device=None, resolve=False):
+def solve_elliptic(query_pts=None, mesh_size=[25, 25], resolve=False, folder='./results', device=None):
     if device is None:
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-    if os.path.exists(os.path.join('./results','observations.pt')) and not resolve:
-        loaded = torch.load(os.path.join('./results','observations.pt'), map_location=device)
+    if os.path.exists(os.path.join(folder,'observations.pt')) and not resolve:
+        loaded = torch.load(os.path.join(folder,'observations.pt'), map_location=device)
         print('Observations loaded!')
-        return loaded['query_solutions']
+        return loaded['query_points'], loaded['query_solutions']
     else:
         print('Solve PDE to obtain observations...')
+        os.makedirs(folder, exist_ok=True)
+        
         # Mesh parameters
-        nx, ny = 25, 25
+        nx, ny = mesh_size #25, 25
         # hx, hy = 1.0 / nx, 1.0 / ny
         x = torch.linspace(0, 1, nx + 1)
         y = torch.linspace(0, 1, ny + 1)
@@ -123,8 +125,8 @@ def solution(query_pts=None, device=None, resolve=False):
         # plt.xlabel("x_1", fontsize=18)
         # plt.ylabel("x_2", fontsize=18)
         # plt.show()
-        os.makedirs('./results', exist_ok=True)
-        # plt.savefig(os.path.join('./results','elliptic_FEM.png'), bbox_inches='tight')
+        # os.makedirs(folder, exist_ok=True)
+        # plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
         
         
         # interpolate to specified locations
@@ -163,13 +165,13 @@ def solution(query_pts=None, device=None, resolve=False):
         #     print(f"x = {x_rand[i]} -> u(x) ≈ {u_query[i].item():.6f}")
         
         plt.scatter(query_pts[:, 0], query_pts[:, 1], marker='o', color='r')
-        plt.savefig(os.path.join('./results','elliptic_FEM.png'), bbox_inches='tight')
+        plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
         
         # save
         observations = {'query_points':query_pts, 'query_solutions':u_query}
-        torch.save(observations, os.path.join('./results','observations.pt'))
+        torch.save(observations, os.path.join(folder,'observations.pt'))
         
-        return u_query.to(device)
+        return query_pts, u_query.to(device)
 
 if __name__ == '__main__':
     solution()

@@ -5,6 +5,7 @@ import random
 import numpy as np
 import torch
 from matplotlib import pyplot as plt
+import timeit
 
 # gpytorch imports
 import sys
@@ -13,6 +14,7 @@ import gpytorch
 # from linear_operator.operators import DiagLinearOperator#, MaskedLinearOperator
 
 from eikonal_PDE import *
+from eikonal_CHFD import *
 
 def main(seed=2025):
     parser = argparse.ArgumentParser()
@@ -44,6 +46,11 @@ def main(seed=2025):
     # eikonal._init_sol()
     eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
     lims = torch.from_numpy(domain.T)
+    
+    # solve by finite difference
+    N_pts = int(np.sqrt(eikonal.Nd+eikonal.Nb))-2
+    u_FD = solve_Eikonal(N_pts, eps)
+    truth = torch.tensor(u_FD)
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -121,13 +128,8 @@ def main(seed=2025):
     model = model.to(device)
     likelihood = likelihood.to(device)
     
-    # training
-    training_iter = 5000
-    
-    
-    # Find optimal model hyperparameters
-    model.train()
-    likelihood.train()
+    # "Loss" for QEPs - the marginal log likelihood
+    mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
     
     # Use the adam optimizer
     variational_ngd_optimizer = gpytorch.optim.NGD(model.variational_parameters(), num_data=model.pde.Nd+model.pde.Nb, lr=0.01)
@@ -142,9 +144,18 @@ def main(seed=2025):
     #     # {'params': likelihood.parameters()},
     # ])#, lr=lr, momentum=0.9, nesterov=True, weight_decay=0)
     
-    # "Loss" for QEPs - the marginal log likelihood
-    mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.Nd+model.pde.Nb)
+    # training
+    training_iter = 5000
     
+    # Find optimal model hyperparameters
+    model.train()
+    likelihood.train()
+    
+    os.makedirs('./results', exist_ok=True)
+    loss_list = []
+    err_list = [[] for i in range(3)]
+    rle_list = [[] for i in range(3)]
+    time_ = timeit.default_timer()
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
         hyperparameter_optimizer.zero_grad()
@@ -168,64 +179,90 @@ def main(seed=2025):
         hyperparameter_optimizer.step()
         # u0 = output.mean.detach().clone()
         # linrz = model.pde.linearization(u0)
+        loss_list.append(loss.item())
+        diff = truth - eikonal.extract_solution(u0)[0][0].detach().cpu()
+        err_list[0].append(diff.abs().sum().item())
+        rle_list[0].append(err_list[0][-1]/truth.abs().sum().item())
+        err_list[1].append(diff.square().sum().sqrt().item())
+        rle_list[1].append(err_list[1][-1]/truth.square().sum().sqrt().item())
+        err_list[2].append(diff.abs().max().item())
+        rle_list[2].append(err_list[2][-1]/truth.abs().max().item())
+    time_ = timeit.default_timer()-time_
+    print('Time used: {}'.format(time_))
     
     # Set into eval mode
     model.eval()
     likelihood.eval()
     
-    # # Test points
-    # N_dom, N_bdy = 900, 100
-    # eikonal.sampled_pts(N_dom, N_bdy)
-    # eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
+    # # # Test points
+    # # N_dom, N_bdy = 900, 100
+    # # eikonal.sampled_pts(N_dom, N_bdy)
+    # # eikonal_X = torch.cat([eikonal.X_domain,eikonal.X_boundary]).type(torch.float).to(device)
+    # #
+    # # # Make predictions
+    # # with gpytorch.settings.fast_pred_var():
+    # #     pred_m, pred_v = model.predict(eikonal_X)
+    # pred_m, pred_v = output.mean, output.variance
     #
-    # # Make predictions
-    # with gpytorch.settings.fast_pred_var():
-    #     pred_m, pred_v = model.predict(eikonal_X)
-    pred_m, pred_v = output.mean, output.variance
-    
-    # plot
-    # fig, axes = plt.subplots(1,3, figsize=(20,5))
-    fig, axes = plt.subplots(1,2, figsize=(14,5))
-    N_pts = int(np.sqrt(eikonal.Nd+eikonal.Nb))-2
-    
-    # import os
-    os.makedirs('./results', exist_ok=True)
-    # import matplotlib.pyplot as plt
-    # TODO: add truth
-    # solution
-    u = eikonal.extract_solution(pred_m)[0][0].detach().cpu()
-    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
-    eikonal.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])#, levels=100)
-    induc_pts = model.variational_strategy.inducing_points.detach().cpu()
-    axes.flat[0].autoscale(False)
-    axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
-    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
-    # # error
-    # e = eikonal.loss(pred_m, power=output.power)[1].detach().cpu()
-    # if e.ndim>1: e = e.mean(0)
+    # # plot
+    # # fig, axes = plt.subplots(1,3, figsize=(20,5))
+    # fig, axes = plt.subplots(1,2, figsize=(14,5))
+    # N_pts = int(np.sqrt(eikonal.Nd+eikonal.Nb))-2
+    #
+    # # import os
+    # os.makedirs('./results', exist_ok=True)
+    # # import matplotlib.pyplot as plt
+    # # TODO: add truth
+    # # solution
+    # u = eikonal.extract_solution(pred_m)[0][0].detach().cpu()
+    # axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
+    # eikonal.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])#, levels=100)
+    # induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+    # axes.flat[0].autoscale(False)
+    # axes.flat[0].scatter(induc_pts[:,0],induc_pts[:,1], marker='x')
+    # # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+    # axes.flat[0].set_title('Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # # error
+    # # e = eikonal.loss(pred_m, power=output.power)[1].detach().cpu()
+    # # if e.ndim>1: e = e.mean(0)
+    # # axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    # # eikonal.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])#, levels=100)
+    # # axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # uncertainty
+    # v = eikonal.extract_solution(pred_v)[0][0].detach().cpu()
     # axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
-    # eikonal.plot_solution(e.reshape((N_pts,)*2), ax=axes.flat[1])#, levels=100)
-    # axes.flat[1].set_title('Residual (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
-    # uncertainty
-    v = eikonal.extract_solution(pred_v)[0][0].detach().cpu()
-    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
-    eikonal.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[1])#, levels=100)
-    axes.flat[1].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
-    # save
-    plt.savefig('./results/eikonal_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
+    # eikonal.plot_solution(v.reshape((N_pts,)*2), ax=axes.flat[1])#, levels=100)
+    # axes.flat[1].set_title('Uncertainty (q='+str(round(POWER.cpu().item(),1))+')', fontsize=20)
+    # # save
+    # plt.savefig('./results/eikonal_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
+    
+    # summarize errors
+    err = np.array(err_list)
+    rle = np.array(rle_list)
+    print('Error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*rle[:,-1]))
+    
+    # save to file
+    data = np.concatenate([err, rle])
+    np.save(os.path.join('./results','eikonal_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_seed'+str(seed)+'.npy'), data)
+    stats = np.array([*err[:,-1], *rle[:,-1], time_])
+    stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
+    header = ['seed', 'Method', 'ERR1', 'ERR2', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    f_name = os.path.join('./results','eikonal_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
+    with open(f_name,'ab') as f:
+        np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
     
 if __name__ == '__main__':
-    main()
-    # n_seed = 10; i=0; n_success=0; n_failure=0
-    # while n_success < n_seed and n_failure < 10* n_seed:
-    #     seed_i=2024+i*10
-    #     try:
-    #         print("Running for seed %d ...\n"% (seed_i))
-    #         main(seed=seed_i)
-    #         n_success+=1
-    #     except Exception as e:
-    #         print(e)
-    #         n_failure+=1
-    #         pass
-    #     i+=1
+    # main()
+    n_seed = 10; i=0; n_success=0; n_failure=0
+    while n_success < n_seed and n_failure < 10* n_seed:
+        seed_i=2025+i*10
+        try:
+            print("Running for seed %d ...\n"% (seed_i))
+            main(seed=seed_i)
+            n_success+=1
+        except Exception as e:
+            print(e)
+            n_failure+=1
+            pass
+        i+=1

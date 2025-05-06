@@ -168,9 +168,8 @@ def main(seed=2025):
     likelihood.train()
     
     loss_list = []
-    RLE1_list = []
-    RLE2_list = []
-    RLEi_list = []
+    err_list = [[] for i in range(3)]
+    rle_list = [[] for i in range(3)]
     time_ = timeit.default_timer()
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
@@ -185,21 +184,24 @@ def main(seed=2025):
             loss = -mll(gpytorch.distributions.MultivariateQExponential(new_mean, new_cov, power=output.power), 
                         torch.cat([model.pde.rhs_f, model.pde.bdy_g],-1)).sum() #- output.log_prob(torch.zeros_like(output.mean))#/elliptic_X.shape[0]
         loss.backward()
-        variational_ngd_optimizer.step()
-        hyperparameter_optimizer.step()
-        # u0 = output.mean.detach().clone()
-        # linrz = model.pde.linearization(u0)
-        loss_list.append(loss.item())
-        diff = true_solution - elliptic.extract_solution(u0)[0][0].detach().cpu()
-        RLE1_list.append((diff.abs().sum()/true_solution.abs().sum()).item())
-        RLE2_list.append((diff.square().sum().sqrt()/true_solution.square().sum().sqrt()).item())
-        RLEi_list.append((diff.abs().max()/true_solution.abs().max()).item())
         print("Iter %d/%d - Loss: %.3f   lengthscales: %.3f, %.3f   noise: %.3f" % (
             i + 1, training_iter, loss.item(),
             model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
             model.covar_module.base_kernel.lengthscale.squeeze()[1].mean(),
             likelihood.noise.item()
         ))
+        variational_ngd_optimizer.step()
+        hyperparameter_optimizer.step()
+        # u0 = output.mean.detach().clone()
+        # linrz = model.pde.linearization(u0)
+        loss_list.append(loss.item())
+        diff = true_solution - elliptic.extract_solution(u0)[0][0].detach().cpu()
+        err_list[0].append(diff.abs().sum().item())
+        rle_list[0].append(err_list[0][-1]/true_solution.abs().sum().item())
+        err_list[1].append(diff.square().sum().sqrt().item())
+        rle_list[1].append(err_list[1][-1]/true_solution.square().sum().sqrt().item())
+        err_list[2].append(diff.abs().max().item())
+        rle_list[2].append(err_list[2][-1]/true_solution.abs().max().item())
         
         # if (i+1)%100==0:
         #     pred_m, pred_v = output.mean, output.variance
@@ -280,16 +282,17 @@ def main(seed=2025):
     # plt.savefig('./results/elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png', bbox_inches='tight')
     
     # summarize errors
-    print('Relative error in L1 norm: {}'.format(RLE1_list[-1]))
-    print('Relative error in L2 norm: {}'.format(RLE2_list[-1]))
-    print('Relative error in Linf norm: {}'.format(RLEi_list[-1]))
+    err = np.array(err_list)
+    rle = np.array(rle_list)
+    print('Error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*rle[:,-1]))
     
     # save to file
-    data = np.array([RLE1_list, RLE2_list, RLEi_list])
-    np.save(os.path.join('./results','elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.npy'), data)
-    stats = np.array([RLE1_list[-1], RLE2_list[-1], RLEi_list[-1], time_])
+    data = np.concatenate([err, rle])
+    np.save(os.path.join('./results','elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_seed'+str(seed)+'.npy'), data)
+    stats = np.array([*err[:,-1], *rle[:,-1], time_])
     stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
-    header = ['seed', 'Method', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    header = ['seed', 'Method', 'ERR1', 'ERR2', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
     f_name = os.path.join('./results','elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
     with open(f_name,'ab') as f:
         np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')

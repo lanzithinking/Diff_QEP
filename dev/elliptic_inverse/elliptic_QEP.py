@@ -1,4 +1,4 @@
-"Solve nonlinear elliptic equation with Q-Exponential Process"
+"Solve elliptic equation with Q-Exponential Process"
 
 import os, argparse
 import random
