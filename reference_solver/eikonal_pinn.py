@@ -8,7 +8,7 @@ from eikonal.eikonal_CH_transform import solve_Eikonal
 
 from pinn import PINN, solve
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+
 
 def loss(self:Eikonal, model:PINN):
     """ loss function for Eikonal PDE """

@@ -19,14 +19,14 @@ class PINN(torch.nn.Module):
         layers.append(torch.nn.Linear(width, out_features, bias=last_layer_bias))
         self.layers = torch.nn.Sequential(*layers).to(self.device)
 
-    def forward(self, x) -> torch.Tensor:
+    def forward(self, x:torch.Tensor) -> torch.Tensor:
         # assert(len(list(x.shape))==2 and x.shape[1]==self.layers[0].weight.shape[1])
         return self.layers(x)
 
     def nullify_params(self):
         [ torch.zero_(p) for _,p in self.state_dict().items() ]
 
-    def gradients(self, y, x, order=1):
+    def gradients(self, y:torch.Tensor, x:torch.Tensor, order=1):
         if order == 1:
             return torch.autograd.grad(y, x, grad_outputs=torch.ones_like(y),
                 create_graph=True, only_inputs=True, )[0]
