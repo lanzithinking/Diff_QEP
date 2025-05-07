@@ -15,12 +15,12 @@ class Nonlinear_Elliptic(PDE):
         self.bdy_g = bdy_g
         self.rhs_f = rhs_f
         self.domain = domain
+        self.time_dependent = False
+        self.num_u_diff = 3 # u, u_xx, u_yy
 
-    def lhs(self, mu, var=None):
-        [u_d, u_b, Lap_u], [v_d, v_b, Lap_v] = self.extract_solution(mu, var)
-        lhs_u = torch.cat([-Lap_u + self.alpha * u_d.pow(self.m),u_b],-1)
-        lhs_v = torch.cat([Lap_v + self.alpha**2 * v_d.sqrt().pow(self.m)**2,v_b],-1)
-        return lhs_u, lhs_v
+    def lhs(self, u):
+        [u_d, u_b, Lap_u] = self.extract_solution(u)[0]
+        return torch.cat([u_d.pow(self.m) - Lap_u, u_b], dim=-1)
 
     def extract_solution(self, mu, var=None):
         Nd, dim = self.X_domain.shape
