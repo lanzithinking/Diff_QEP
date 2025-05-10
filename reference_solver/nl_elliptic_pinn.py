@@ -14,9 +14,14 @@ def loss(self:Nonlinear_Elliptic, model:PINN):
     u = model(self.X_domain)
     Lap_u = model.gradients(u, self.X_domain, order=2).sum(dim=1)
     residual = mse(u.squeeze().pow(self.m) - Lap_u, self.rhs)
-    regression = mse(model(self.X_boundary).squeeze(), self.bdy)
-    return regression * 10 + residual
+    # regression = mse(model(self.X_boundary).squeeze(), self.bdy)
+    return residual
 
+def forward(self, x:torch.Tensor) -> torch.Tensor:
+    nn_out = self.layers(x)
+    dist_bdy = torch.min(x[:, 0] * (1 - x[:, 0]), x[:, 1] * (1 - x[:, 1]))
+    return (nn_out.squeeze() * dist_bdy.detach()).unsqueeze(1)
+    # hard constraint https://doi.org/10.1137/21M1397908
 
 def main(args):
     pass
@@ -25,7 +30,7 @@ def main(args):
                 + 4 * torch.sin(4*torch.pi*x).prod(-1)
     nl_elliptic = Nonlinear_Elliptic(
         alpha=1.0,
-        m=1.0,
+        m=3.0,
         bdy_g=lambda x: torch.zeros(x.shape[0]),
         rhs_f=lambda x: (1.0 * truth(x).pow(1.0) \
                 + 2 * torch.pi**2 * (torch.sin(torch.pi*x).prod(-1)\
@@ -57,6 +62,7 @@ def main(args):
             N_test=((n+1)**2, 100),
             pde=nl_elliptic.to_dict(),
             loss=inspect.getsource(loss),
+            forward=inspect.getsource(forward),
             truth=truth(torch.cartesian_prod(
                 torch.linspace(0, 1, n+2)[1:-1],
                 torch.linspace(0, 1, n+2)[1:-1]
