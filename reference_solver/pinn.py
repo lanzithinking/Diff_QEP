@@ -1,5 +1,5 @@
 import torch, wandb.wandb_run
-import os, pandas as pd
+import os, types, time, pandas as pd
 import plotly.graph_objects as go
 
 
@@ -49,6 +49,10 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     pde.X_domain.requires_grad = True
     
     model = PINN(**run.config.hyperparams)
+    if 'forward' in run.config:
+        local_vars = {}
+        exec(run.config.forward, globals(), local_vars)
+        model.forward = types.MethodType(local_vars['forward'], model)
     run.summary['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
     
     optimizer = torch.optim.Adam(model.parameters(), lr=run.config.lr)
@@ -57,22 +61,26 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
     truth = torch.tensor(run.config.truth).reshape(run.config.shape)
     norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
     df = pd.DataFrame(index=range(run.config.train_iter),
-        columns=[ 'power', 'seed', 'loss', 'RL2', 'RL1', 'RLI' ])
+        columns=[ 'power', 'seed', 'loss', 'time', 'RL2', 'RL1', 'RLI' ])
     df['power'] = run.config.power
     df['seed'] = run.config.seed
 
     for step in range(run.config.train_iter):
+        timestamp = time.time()
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
         solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape)
         diff = solution - truth
+        loss.backward()
+        optimizer.step()
         df.loc[step, 'loss'] = loss.item()
+        df.loc[step, 'time'] = time.time() - timestamp
         df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
         df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
         df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
         df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
         run.log({
-            "loss": loss.item(),
+            "loss": df.loc[step, 'loss'],
             "solution": wandb.Image(solution.unsqueeze(-1).numpy()),
             "error": wandb.Image(diff.unsqueeze(-1).numpy()),
             'RL2': df.loc[step, 'RL2'],
@@ -94,8 +102,6 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
             ]).write_html(f'html/{run.group}/{run.id}.html',
                            include_plotlyjs='cdn', full_html=False,
                            div_id=f'{run.name}-{step}')
-        loss.backward()
-        optimizer.step()
 
     model.eval()
     pde.sampled_pts(*run.config.N_test)
