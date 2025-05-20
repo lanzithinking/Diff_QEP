@@ -161,15 +161,15 @@ def main(seed=2025):
     # ])#, lr=lr, momentum=0.9, nesterov=True, weight_decay=0)
     
     # training
-    training_iter = 1000
+    training_iter = 5000
     
     # Find optimal model hyperparameters
     model.train()
     likelihood.train()
     
     loss_list = []
-    err_list = [[] for i in range(3)]
-    rle_list = [[] for i in range(3)]
+    err_list = [[] for _ in range(3)]
+    rle_list = [[] for _ in range(3)]
     time_ = timeit.default_timer()
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
@@ -240,16 +240,16 @@ def main(seed=2025):
     model.eval()
     likelihood.eval()
     
-    # # Test points
-    # N_dom, N_bdy = 900, 100
-    # elliptic.sampled_pts(N_dom, N_bdy)
-    # elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
+    # # # Test points
+    # # N_dom, N_bdy = 900, 100
+    # # elliptic.sampled_pts(N_dom, N_bdy)
+    # # elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
+    # #
+    # # with gpytorch.settings.fast_pred_var():
+    # #     pred_m, pred_v = model.predict(elliptic_X)
+    # pred_m, pred_v = output.mean, output.variance
     #
-    # with gpytorch.settings.fast_pred_var():
-    #     pred_m, pred_v = model.predict(elliptic_X)
-    pred_m, pred_v = output.mean, output.variance
-    
-    
+    #
     # # import os
     # os.makedirs('./results', exist_ok=True)
     # # import matplotlib.pyplot as plt

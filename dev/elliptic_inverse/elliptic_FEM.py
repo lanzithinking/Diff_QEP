@@ -7,14 +7,14 @@ import matplotlib.pyplot as plt
 from scipy.sparse import lil_matrix
 from scipy.sparse.linalg import spsolve
 
-def solve_elliptic(query_pts=None, mesh_size=[25, 25], resolve=False, folder='./results', device=None):
+def solve_elliptic(query_pts=None, mesh_size=[25, 25], plot=False, resolve=False, folder='./results', device=None):
     if device is None:
         device = 'cuda' if torch.cuda.is_available() else 'cpu'
 
     if os.path.exists(os.path.join(folder,'observations.pt')) and not resolve:
         loaded = torch.load(os.path.join(folder,'observations.pt'), map_location=device)
         print('Observations loaded!')
-        return loaded['query_points'], loaded['query_solutions']
+        return loaded['query_points'].cpu(), loaded['query_solutions']
     else:
         print('Solve PDE to obtain observations...')
         os.makedirs(folder, exist_ok=True)
@@ -114,19 +114,20 @@ def solve_elliptic(query_pts=None, mesh_size=[25, 25], resolve=False, folder='./
         u_interior = spsolve(K_interior, F_interior)
         u[interior] = u_interior
         
-        # Plot solution
-        U = u.reshape((nx + 1, ny + 1))
-        plt.figure(figsize=(6,5))
-        plt.tick_params(axis='both', which='major', labelsize=15)
-        plt.contourf(X, Y, U)#, 100, cmap='inferno')
-        clb = plt.colorbar()
-        clb.ax.tick_params(labelsize=15)
-        plt.title("FEM Solution", fontsize=20)
-        # plt.xlabel("x_1", fontsize=18)
-        # plt.ylabel("x_2", fontsize=18)
-        # plt.show()
-        # os.makedirs(folder, exist_ok=True)
-        # plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
+        if plot:
+            # Plot solution
+            U = u.reshape((nx + 1, ny + 1))
+            plt.figure(figsize=(6,5))
+            plt.tick_params(axis='both', which='major', labelsize=15)
+            plt.contourf(X, Y, U)#, 100, cmap='inferno')
+            clb = plt.colorbar()
+            clb.ax.tick_params(labelsize=15)
+            plt.title("FEM Solution", fontsize=20)
+            # plt.xlabel("x_1", fontsize=18)
+            # plt.ylabel("x_2", fontsize=18)
+            # plt.show()
+            # os.makedirs(folder, exist_ok=True)
+            # plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
         
         
         # interpolate to specified locations
@@ -164,14 +165,18 @@ def solve_elliptic(query_pts=None, mesh_size=[25, 25], resolve=False, folder='./
         # for i in range(num_query):
         #     print(f"x = {x_rand[i]} -> u(x) ≈ {u_query[i].item():.6f}")
         
-        plt.scatter(query_pts[:, 0], query_pts[:, 1], marker='o', color='r')
-        plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
+        if plot:
+            plt.scatter(query_pts[:, 0], query_pts[:, 1], marker='o', color='r')
+            plt.savefig(os.path.join(folder,'elliptic_FEM.png'), bbox_inches='tight')
         
-        # save
-        observations = {'query_points':query_pts, 'query_solutions':u_query}
-        torch.save(observations, os.path.join(folder,'observations.pt'))
+        if resolve:
+            return u_query
+        else:
+            # save
+            observations = {'query_points':query_pts, 'query_solutions':u_query}
+            torch.save(observations, os.path.join(folder,'observations.pt'))
         
         return query_pts, u_query.to(device)
 
 if __name__ == '__main__':
-    solution()
+    solution(plot=True)

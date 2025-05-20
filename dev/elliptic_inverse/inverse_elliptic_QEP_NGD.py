@@ -52,7 +52,7 @@ def main(seed=2025):
     N_dom, N_bdy, N_obs = 400, 100, n_obs#100
     obs_cond = lambda x: (x-torch.tensor([.5,.5])).square().sum(-1)<=.4**2
     mesh_size = np.array([80, 80])
-    solution = lambda x: solve_elliptic(x, mesh_size=mesh_size, folder=folder)
+    solution = lambda x: solve_elliptic(x, mesh_size=mesh_size, plot=True, folder=folder)
     elliptic = Elliptic_Inverse(gamma, bdy, rhs, domain, solution)
     elliptic.sampled_pts(N_dom, N_bdy, N_obs)#, obs_cond)
     elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
@@ -67,6 +67,7 @@ def main(seed=2025):
     # plt.title('True Inverse Solution', fontsize=20)
     # os.makedirs(folder, exist_ok=True)
     # plt.savefig(os.path.join(folder, 'true_inverse_elliptic.png'), bbox_inches='tight')
+    true_PDEsol = solve_elliptic(elliptic.X_domain, mesh_size=mesh_size, plot=False, resolve=True)
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -165,15 +166,17 @@ def main(seed=2025):
     # ])#, lr=lr, momentum=0.9, nesterov=True, weight_decay=0)
     
     # training
-    training_iter = 2000
+    training_iter = 5000
     
     # Find optimal model hyperparameters
     model.train()
     likelihood.train()
     
     loss_list = []
-    err_list = [[] for _ in range(3)]
-    rle_list = [[] for _ in range(3)]
+    a_err_list = [[] for _ in range(3)]
+    a_rle_list = [[] for _ in range(3)]
+    u_err_list = [[] for _ in range(3)]
+    u_rle_list = [[] for _ in range(3)]
     time_ = timeit.default_timer()
     for i in range(training_iter):
         variational_ngd_optimizer.zero_grad()
@@ -195,13 +198,20 @@ def main(seed=2025):
         # u0 = output.mean.detach().clone()
         # linrz = model.pde.linearization(u0)
         loss_list.append(loss.item())
-        diff = true_inverse - elliptic.extract_solution(u0)[0][-2].detach().cpu()
-        err_list[0].append(diff.abs().sum().item())
-        rle_list[0].append(err_list[0][-1]/true_inverse.abs().sum().item())
-        err_list[1].append(diff.square().sum().sqrt().item())
-        rle_list[1].append(err_list[1][-1]/true_inverse.square().sum().sqrt().item())
-        err_list[2].append(diff.abs().max().item())
-        rle_list[2].append(err_list[2][-1]/true_inverse.abs().max().item())
+        diff_a = true_inverse - elliptic.extract_solution(u0)[0][-2].detach().cpu()
+        a_err_list[0].append(diff_a.abs().mean().item()) # MAE
+        a_rle_list[0].append(diff_a.abs().sum().item()/true_inverse.abs().sum().item())
+        a_err_list[1].append(diff_a.square().mean().item()) # MSE
+        a_rle_list[1].append(diff_a.square().sum().sqrt().item()/true_inverse.square().sum().sqrt().item())
+        a_err_list[2].append(diff_a.abs().max().item())
+        a_rle_list[2].append(diff_a.abs().max().item()/true_inverse.abs().max().item())
+        diff_u = true_PDEsol - elliptic.extract_solution(u0)[0][0].detach().cpu()
+        u_err_list[0].append(diff_u.abs().mean().item()) # MAE
+        u_rle_list[0].append(diff_u.abs().sum().item()/true_PDEsol.abs().sum().item())
+        u_err_list[1].append(diff_u.square().mean().item()) # MSE
+        u_rle_list[1].append(diff_u.square().sum().sqrt().item()/true_PDEsol.square().sum().sqrt().item())
+        u_err_list[2].append(diff_u.abs().max().item())
+        u_rle_list[2].append(diff_u.abs().max().item()/true_PDEsol.abs().max().item())
         if i==0:
             min_loss = loss_list[-1]
             optim_model = model.state_dict()
@@ -230,77 +240,115 @@ def main(seed=2025):
     model.eval()
     likelihood.eval()
     
-    # # # Test points
-    # # N_dom, N_bdy, N_obs = 900, 100, N_obs
-    # # elliptic.sampled_pts(N_dom, N_bdy, N_obs)
-    # # elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
-    # #
-    # # # Make predictions
-    # # with gpytorch.settings.fast_pred_var():
-    # #     pred_m, pred_v = model.predict(elliptic_X)
-    # output = model(elliptic_X)
-    # pred_m, pred_v = output.mean, output.variance
+    # # Test points
+    # N_dom, N_bdy, N_obs = 900, 100, N_obs
+    # elliptic.sampled_pts(N_dom, N_bdy, N_obs)
+    # elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
     #
-    # # plot
-    # fig, axes = plt.subplots(1,3, figsize=(20,5))
-    # N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
-    #
-    # # import os
-    # # os.makedirs(folder, exist_ok=True)
-    # # import matplotlib.pyplot as plt
+    # # Make predictions
+    # with gpytorch.settings.fast_pred_var():
+    #     pred_m, pred_v = model.predict(elliptic_X)
+    output = model(elliptic_X)
+    pred_m, pred_v = output.mean, output.variance
+    
+    # plot
+    fig, axes = plt.subplots(1,3, figsize=(20,5))
+    N_pts = int(np.sqrt(elliptic.Nd+elliptic.Nb))-2
+    
+    # import os
+    # os.makedirs(folder, exist_ok=True)
+    # import matplotlib.pyplot as plt
+    # inducing points
+    induc_pts = model.variational_strategy.inducing_points.detach().cpu()
+    # PDE solution
+    u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
+    axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
+    elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
+    axes.flat[0].autoscale(False)
+    axes.flat[0].scatter(induc_pts[0,:,0],induc_pts[0,:,1], marker='x')
+    # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
+    axes.flat[0].set_title('PDE Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
+    # inverse solution
+    a = elliptic.extract_solution(pred_m)[0][-2].detach().cpu()
+    axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
+    elliptic.plot_solution(a.reshape((N_pts,)*2), ax=axes.flat[1])
+    axes.flat[1].autoscale(False)
+    axes.flat[1].scatter(induc_pts[1,:,0],induc_pts[1,:,1], marker='x')
+    axes.flat[1].set_title('Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
+    # uncertainty
+    w = elliptic.extract_solution(pred_v)[0][-2].detach().cpu()
+    axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
+    elliptic.plot_solution(w.reshape((N_pts,)*2), ax=axes.flat[2])
+    axes.flat[2].scatter(model.pde.obs_p[:,0],model.pde.obs_p[:,1], marker='o', color='r')
+    axes.flat[2].set_title('Uncertainty of Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=14)
+    # save
+    plt.savefig(os.path.join(folder, 'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png'), bbox_inches='tight')
+    
+    
+    # plt.figure(figsize=(6,5))
     # # inducing points
     # induc_pts = model.variational_strategy.inducing_points.detach().cpu()
     # # PDE solution
     # u = elliptic.extract_solution(pred_m)[0][0].detach().cpu()
-    # axes.flat[0].tick_params(axis='both', which='major', labelsize=15)
-    # elliptic.plot_solution(u.reshape((N_pts,)*2), ax=axes.flat[0])
-    # axes.flat[0].autoscale(False)
-    # axes.flat[0].scatter(induc_pts[0,:,0],induc_pts[0,:,1], marker='x')
+    # plt.tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(u.reshape((N_pts,)*2))
+    # plt.autoscale(False)
+    # plt.scatter(induc_pts[0,:,0],induc_pts[0,:,1], marker='x')
     # # axes.flat[0].set_xlim(domain[0]); axes.flat[0].set_ylim(domain[1])
-    # axes.flat[0].set_title('PDE Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
+    # plt.title('PDE Solution (24x24)', fontsize=18)
+    # plt.savefig(os.path.join(folder, 'pde_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_24x24.png'), bbox_inches='tight')
+    #
+    # plt.figure(figsize=(6,5))
     # # inverse solution
     # a = elliptic.extract_solution(pred_m)[0][-2].detach().cpu()
-    # axes.flat[1].tick_params(axis='both', which='major', labelsize=15)
-    # elliptic.plot_solution(a.reshape((N_pts,)*2), ax=axes.flat[1])
-    # axes.flat[1].autoscale(False)
-    # axes.flat[1].scatter(induc_pts[1,:,0],induc_pts[1,:,1], marker='x')
-    # axes.flat[1].set_title('Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=18)
-    # # uncertainty
-    # w = elliptic.extract_solution(pred_v)[0][-2].detach().cpu()
-    # axes.flat[2].tick_params(axis='both', which='major', labelsize=15)
-    # elliptic.plot_solution(w.reshape((N_pts,)*2), ax=axes.flat[2])
-    # axes.flat[2].scatter(model.pde.obs_p[:,0],model.pde.obs_p[:,1], marker='o', color='r')
-    # axes.flat[2].set_title('Uncertainty of Inverse Solution (q='+str(round(POWER.cpu().item(),1))+')', fontsize=14)
-    # # save
-    # plt.savefig(os.path.join(folder, 'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.png'), bbox_inches='tight')
+    # plt.tick_params(axis='both', which='major', labelsize=15)
+    # elliptic.plot_solution(a.reshape((N_pts,)*2))
+    # plt.autoscale(False)
+    # plt.scatter(induc_pts[1,:,0],induc_pts[1,:,1], marker='x')
+    # plt.title('Inverse Solution (24x24)', fontsize=18)
+    # plt.savefig(os.path.join(folder, 'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_24x24.png'), bbox_inches='tight')
+    
     
     # summarize errors
-    err = np.array(err_list)
-    rle = np.array(rle_list)
-    print('Error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*err[:,-1]))
-    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*rle[:,-1]))
+    a_err = np.array(a_err_list)
+    a_rle = np.array(a_rle_list)
+    print('Errors in inverse solution:\n')
+    print('MAE : {}, MSE : {}, and L-inf error: {}'.format(*a_err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*a_rle[:,-1]))
+    u_err = np.array(u_err_list)
+    u_rle = np.array(u_rle_list)
+    print('Errors in PDE solution:\n')
+    print('MAE : {}, MSE : {}, and L-inf error: {}'.format(*u_err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*u_rle[:,-1]))
     
-    # save to file
-    data = np.concatenate([err, rle])
-    np.save(os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_seed'+str(seed)+'.npy'), data)
-    stats = np.array([*err[:,-1], *rle[:,-1], time_])
-    stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
-    header = ['seed', 'Method', 'ERR1', 'ERR2', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
-    f_name = os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
-    with open(f_name,'ab') as f:
-        np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
+    # # save to file
+    # err_inverse = np.concatenate([a_err, a_rle])
+    # err_pde = np.concatenate([u_err, u_rle])
+    # np.savez(os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD_seed'+str(seed)+'.npy'), err_inverse=err_inverse, err_pde=err_pde, loss_hist=np.array(loss_list))
+    # stats = np.array([*a_err[:,-1], *a_rle[:,-1], time_])
+    # stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
+    # header = ['seed', 'Method', 'MAE', 'MSE', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    # f_name = os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
+    # with open(f_name,'ab') as f:
+    #     np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
+    # stats = np.array([*u_err[:,-1], *u_rle[:,-1], time_])
+    # stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=6) for r in stats])[None,:]
+    # header = ['seed', 'Method', 'MAE', 'MSE', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    # f_name = os.path.join(folder,'pde_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_NGD.txt')
+    # with open(f_name,'ab') as f:
+    #     np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
     
 if __name__ == '__main__':
-    # main()
-    n_seed = 10; i=0; n_success=0; n_failure=0
-    while n_success < n_seed and n_failure < 10* n_seed:
-        seed_i=2025+i*10
-        try:
-            print("Running for seed %d ...\n"% (seed_i))
-            main(seed=seed_i)
-            n_success+=1
-        except Exception as e:
-            print(e)
-            n_failure+=1
-            pass
-        i+=1
+    main()
+    # n_seed = 10; i=0; n_success=0; n_failure=0
+    # while n_success < n_seed and n_failure < 10* n_seed:
+    #     seed_i=2025+i*10
+    #     try:
+    #         print("Running for seed %d ...\n"% (seed_i))
+    #         main(seed=seed_i)
+    #         n_success+=1
+    #     except Exception as e:
+    #         print(e)
+    #         n_failure+=1
+    #         pass
+    #     i+=1

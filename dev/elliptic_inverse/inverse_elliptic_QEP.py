@@ -52,7 +52,7 @@ def main(seed=2025):
     N_dom, N_bdy, N_obs = 400, 100, n_obs#100
     obs_cond = lambda x: (x-torch.tensor([.5,.5])).square().sum(-1)<=.4**2
     mesh_size = np.array([80, 80])
-    solution = lambda x: solve_elliptic(x, mesh_size=mesh_size, folder=folder)
+    solution = lambda x: solve_elliptic(x, mesh_size=mesh_size, plot=True, folder=folder)
     elliptic = Elliptic_Inverse(gamma, bdy, rhs, domain, solution)
     elliptic.sampled_pts(N_dom, N_bdy, N_obs)#, obs_cond)
     elliptic_X = torch.cat([elliptic.X_domain,elliptic.X_boundary]).type(torch.float).to(device)
@@ -67,6 +67,7 @@ def main(seed=2025):
     # plt.title('True Inverse Solution', fontsize=20)
     # os.makedirs(folder, exist_ok=True)
     # plt.savefig(os.path.join(folder, 'true_inverse_elliptic.png'), bbox_inches='tight')
+    true_PDEsol = solve_elliptic(elliptic.X_domain, mesh_size=mesh_size, plot=False, resolve=True)
     
     # Define model
     class QEPsolver(gpytorch.models.ApproximateQEP):
@@ -167,8 +168,10 @@ def main(seed=2025):
     # likelihood.train()
     
     loss_list = []
-    err_list = [[] for _ in range(3)]
-    rle_list = [[] for _ in range(3)]
+    a_err_list = [[] for _ in range(3)]
+    a_rle_list = [[] for _ in range(3)]
+    u_err_list = [[] for _ in range(3)]
+    u_rle_list = [[] for _ in range(3)]
     time_ = timeit.default_timer()
     for i in range(training_iter):
         optimizer.zero_grad()
@@ -188,13 +191,20 @@ def main(seed=2025):
         # u0 = output.mean.detach().clone()
         # linrz = model.pde.linearization(u0)
         loss_list.append(loss.item())
-        diff = true_inverse - elliptic.extract_solution(u0)[0][-2].detach().cpu()
-        err_list[0].append(diff.abs().sum().item())
-        rle_list[0].append(err_list[0][-1]/true_inverse.abs().sum().item())
-        err_list[1].append(diff.square().sum().sqrt().item())
-        rle_list[1].append(err_list[1][-1]/true_inverse.square().sum().sqrt().item())
-        err_list[2].append(diff.abs().max().item())
-        rle_list[2].append(err_list[2][-1]/true_inverse.abs().max().item())
+        diff_a = true_inverse - elliptic.extract_solution(u0)[0][-2].detach().cpu()
+        a_err_list[0].append(diff_a.abs().mean().item()) # MAE
+        a_rle_list[0].append(diff_a.abs().sum().item()/true_inverse.abs().sum().item())
+        a_err_list[1].append(diff_a.square().mean().item()) # MSE
+        a_rle_list[1].append(diff_a.square().sum().sqrt().item()/true_inverse.square().sum().sqrt().item())
+        a_err_list[2].append(diff_a.abs().max().item())
+        a_rle_list[2].append(diff_a.abs().max().item()/true_inverse.abs().max().item())
+        diff_u = true_PDEsol - elliptic.extract_solution(u0)[0][0].detach().cpu()
+        u_err_list[0].append(diff_u.abs().mean().item()) # MAE
+        u_rle_list[0].append(diff_u.abs().sum().item()/true_PDEsol.abs().sum().item())
+        u_err_list[1].append(diff_u.square().mean().item()) # MSE
+        u_rle_list[1].append(diff_u.square().sum().sqrt().item()/true_PDEsol.square().sum().sqrt().item())
+        u_err_list[2].append(diff_u.abs().max().item())
+        u_rle_list[2].append(diff_u.abs().max().item()/true_PDEsol.abs().max().item())
         if i==0:
             min_loss = loss_list[-1]
             optim_model = model.state_dict()
@@ -267,20 +277,33 @@ def main(seed=2025):
     plt.savefig(os.path.join(folder, 'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.png'), bbox_inches='tight')    
     
     # summarize errors
-    err = np.array(err_list)
-    rle = np.array(rle_list)
-    print('Error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*err[:,-1]))
-    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*rle[:,-1]))
+    a_err = np.array(a_err_list)
+    a_rle = np.array(a_rle_list)
+    print('Errors in inverse solution:\n')
+    print('MAE : {}, MSE : {}, and L-inf error: {}'.format(*a_err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*a_rle[:,-1]))
+    u_err = np.array(u_err_list)
+    u_rle = np.array(u_rle_list)
+    print('Errors in PDE solution:\n')
+    print('MAE : {}, MSE : {}, and L-inf error: {}'.format(*u_err[:,-1]))
+    print('Relative error in L1 norm: {}, L2 norm: {}, and L-inf norm: {}'.format(*u_rle[:,-1]))
     
-    # save to file
-    data = np.concatenate([err, rle])
-    np.save(os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.npy'), data)
-    stats = np.array([*err[:,-1], *rle[:,-1], time_])
-    stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
-    header = ['seed', 'Method', 'ERR1', 'ERR2', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
-    f_name = os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.txt')
-    with open(f_name,'ab') as f:
-        np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
+    # # save to file
+    # err_inverse = np.concatenate([a_err, a_rle])
+    # err_pde = np.concatenate([u_err, u_rle])
+    # np.savez(os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'_seed'+str(seed)+'.npy'), err_inverse=err_inverse, err_pde=err_pde, loss_hist=np.array(loss_list))
+    # stats = np.array([*a_err[:,-1], *a_rle[:,-1], time_])
+    # stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=4) for r in stats])[None,:]
+    # header = ['seed', 'Method', 'MAE', 'MSE', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    # f_name = os.path.join(folder,'inverse_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.txt')
+    # with open(f_name,'ab') as f:
+    #     np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
+    # stats = np.array([*u_err[:,-1], *u_rle[:,-1], time_])
+    # stats = np.array([seed,'q='+str(round(POWER.cpu().item(),1))]+[np.array2string(r, precision=6) for r in stats])[None,:]
+    # header = ['seed', 'Method', 'MAE', 'MSE', 'ERRinf', 'RLE1', 'RLE2', 'RLEinf', 'time']
+    # f_name = os.path.join(folder,'pde_elliptic_QEP_q'+str(round(POWER.cpu().item(),1))+'.txt')
+    # with open(f_name,'ab') as f:
+    #     np.savetxt(f,stats,fmt="%s",delimiter=',',header=','.join(header) if seed==2025 else '')
     
 if __name__ == '__main__':
     main()
