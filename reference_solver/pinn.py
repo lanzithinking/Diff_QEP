@@ -4,6 +4,8 @@ import plotly.graph_objects as go
 
 
 torch.set_default_dtype(torch.float64)
+DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 
 class PINN(torch.nn.Module):
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -47,8 +49,10 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
 
     pde.sampled_pts(*run.config.N_train)
     pde.X_domain.requires_grad = True
+    pde.X_domain = pde.X_domain.to(DEVICE)
+    pde.rhs = pde.rhs.to(DEVICE)
     
-    model = PINN(**run.config.hyperparams)
+    model = PINN(**run.config.hyperparams).to(DEVICE)
     if 'forward' in run.config:
         local_vars = {}
         exec(run.config.forward, globals(), local_vars)
@@ -69,7 +73,7 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
         timestamp = time.time()
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
-        solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape)
+        solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape).cpu()
         diff = solution - truth
         loss.backward()
         optimizer.step()
@@ -90,13 +94,13 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
         if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
             go.Figure(data=[
                 go.Surface(
-                    x=pde.X_domain[:,0].detach().reshape(run.config.shape),
-                    y=pde.X_domain[:,1].detach().reshape(run.config.shape),
+                    x=pde.X_domain[:,0].detach().reshape(run.config.shape).cpu(),
+                    y=pde.X_domain[:,1].detach().reshape(run.config.shape).cpu(),
                     z=solution,
                     opacity=0.5, name='solution'),
                 go.Scatter3d(
-                    x=pde.X_domain[:,0].detach(),
-                    y=pde.X_domain[:,1].detach(),
+                    x=pde.X_domain[:,0].detach().cpu(),
+                    y=pde.X_domain[:,1].detach().cpu(),
                     z=diff.flatten(),
                     mode='markers', name='diff'),
             ]).write_html(f'html/{run.group}/{run.id}.html',
@@ -105,4 +109,4 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
 
     model.eval()
     pde.sampled_pts(*run.config.N_test)
-    return model(pde.X_domain)
+    return model(pde.X_domain.to(DEVICE)).cpu()
