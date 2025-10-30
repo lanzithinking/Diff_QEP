@@ -2,7 +2,7 @@ import torch
 import sys, re, inspect
 sys.path.insert(0, 'util')
 from sample_points import sampled_pts_grid
-# from linear_operator.operators import DiagLinearOperator
+from linear_operator.operators import DiagLinearOperator
 from typing import Tuple, List
 
 class PDE(object):

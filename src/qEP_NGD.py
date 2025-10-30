@@ -2,9 +2,6 @@
 
 import os, sys
 import torch, pandas as pd
-import plotly.graph_objects as go
-import wandb.wandb_run
-
 
 torch.set_default_dtype(torch.float64)
 
@@ -50,7 +47,7 @@ class QEPsolver(gpytorch.models.ApproximateGP):
             mean_x, covar_x, power=self.power, interleaved=False)
 
     def predict(self, x, likelihood):
-        # raise DeprecationWarning
+        raise DeprecationWarning
         with torch.no_grad():
             output = self(x)
             if type(likelihood) is gpytorch.likelihoods.QExponentialLikelihood:
@@ -63,51 +60,47 @@ class QEPsolver(gpytorch.models.ApproximateGP):
         return m, v
 
 
-def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
-    os.makedirs(f'csv/{run.group}', exist_ok=True)
-    os.makedirs(f'html/{run.group}', exist_ok=True)
+def solve(pde:PDE, config:dict)->torch.Tensor:
+    os.makedirs(f'csv/{config['group']}', exist_ok=True)
+    os.makedirs(f'html/{config['group']}', exist_ok=True)
 
-    run.define_metric('loss', summary='min')
-    run.define_metric('RL2', summary='min')
-    run.define_metric('RL1', summary='min')
-    run.define_metric('RLI', summary='min')
-    torch.manual_seed(run.config.seed)
+    torch.manual_seed(config['seed'])
 
-    pde.sampled_pts(*run.config.N_train)
+    pde.sampled_pts(*config['N_train'])
 
     likelihood = gpytorch.likelihoods.QExponentialLikelihood(
-        power=torch.tensor(run.config.power),
-        noise_constraint=gpytorch.constraints.Interval(*run.config.constraints_interval)
+        power=torch.tensor(config['power']),
+        noise_constraint=gpytorch.constraints.Interval(*config['constraints_interval'])
     )
-    likelihood.noise = torch.tensor(run.config.noise)
-    model = QEPsolver(run.config.power, pde, run.config.num_inducing)
+    likelihood.noise = torch.tensor(config['noise'])
+    model = QEPsolver(config['power'], pde, config['num_inducing'])
     model.covar_module.base_kernel.register_constraint("raw_lengthscale",
-        gpytorch.constraints.Interval(*run.config.constraints_interval)
+        gpytorch.constraints.Interval(*config['constraints_interval'])
     )
-    model.covar_module.base_kernel.lengthscale = torch.tensor(run.config.lengthscale)
+    model.covar_module.base_kernel.lengthscale = torch.tensor(config['lengthscale'])
 
-    run.summary['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
+    config['summary']['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
 
     model.train()
     likelihood.train()
 
     variational_ngd_opt = gpytorch.optim.NGD(model.variational_parameters(),
-                                num_data=model.pde.X_db.shape[0], lr=run.config.vngd_lr)
+                                num_data=model.pde.X_db.shape[0], lr=config['vngd_lr'])
     hyperparameter_opt = torch.optim.Adam([
         {'params': model.hyperparameters()},
         {'params': likelihood.parameters()},
-    ], lr=run.config.hyper_lr)
+    ], lr=config['hyper_lr'])
 
     mll = gpytorch.mlls.VariationalELBO(likelihood, model, num_data=model.pde.X_db.shape[0])
 
-    truth = torch.tensor(run.config.truth)
+    truth = torch.tensor(config['truth'])
     norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
-    df = pd.DataFrame(index=range(run.config.train_iter),
+    df = pd.DataFrame(index=range(config['train_iter']),
         columns=[ 'power', 'seed', 'loss', 'noise', 'RL2', 'RL1', 'RLI' ])
-    df['power'] = run.config.power
-    df['seed'] = run.config.seed
+    df['power'] = config['power']
+    df['seed'] = config['seed']
 
-    for step in range(run.config.train_iter):
+    for step in range(config['train_iter']):
         variational_ngd_opt.zero_grad()
         hyperparameter_opt.zero_grad()
 
@@ -121,43 +114,17 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
                             DiagLinearOperator(v.diagonal()), power=output.power),
                         torch.cat([model.pde.rhs, model.pde.bdy], dim=-1)).sum()
         solution = pde.extract_solution(output.mean, None)[0][0].detach()
-        diff = (solution - truth).reshape(run.config.shape)
+        diff = (solution - truth).reshape(config['shape'])
+        loss.backward()
+        variational_ngd_opt.step()
+        hyperparameter_opt.step()
         df.loc[step, 'loss'] = loss.item()
         df.loc[step, 'noise'] = likelihood.noise.item()
         df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
         df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
         df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
-        df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
-        run.log({
-            'loss': loss.item(),
-            'noise': likelihood.noise.item(),
-            'lengthscale': (
-                model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
-                model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()),
-            'solution': wandb.Image(solution.reshape(run.config.shape).unsqueeze(-1).numpy()),
-            'error': wandb.Image(diff.unsqueeze(-1).numpy()),
-            'RL2': df.loc[step, 'RL2'],
-            'RL1': df.loc[step, 'RL1'],
-            'RLI': df.loc[step, 'RLI'],
-        }, step=step)
-        if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
-            go.Figure(data=[
-                go.Surface(
-                    x=pde.X_domain[:,0].reshape(run.config.shape),
-                    y=pde.X_domain[:,1].reshape(run.config.shape),
-                    z=solution.reshape(run.config.shape),
-                    opacity=0.5, name='solution'),
-                go.Scatter3d(
-                    x=pde.X_domain[:,0],
-                    y=pde.X_domain[:,1],
-                    z=diff.flatten(),
-                    mode='markers', name='diff'),
-                ]).write_html(f'html/{run.group}/{run.id}.html',
-                           include_plotlyjs='cdn', full_html=False,
-                           div_id=f'{run.name}-{step}')
-        loss.backward()
-        variational_ngd_opt.step()
-        hyperparameter_opt.step()
+        row = df.loc[step]
+        print(f"step={step},", ", ".join(f"{k}={row[k]}" for k in df.columns))
     
     model.eval()
     likelihood.eval()
