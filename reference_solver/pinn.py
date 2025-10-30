@@ -1,7 +1,5 @@
-import torch, wandb.wandb_run
+import torch
 import os, types, time, pandas as pd
-import plotly.graph_objects as go
-
 
 torch.set_default_dtype(torch.float64)
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -34,79 +32,57 @@ class PINN(torch.nn.Module):
                 create_graph=True, only_inputs=True, )[0]
         else:
             return self.gradients(self.gradients(y,x), x, order=order-1)
-
+        
 from PDEbase import PDE
+from typing import Dict, Any
 
-def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
-    os.makedirs(f'csv/{run.group}', exist_ok=True)
-    os.makedirs(f'html/{run.group}', exist_ok=True)
+def solve(pde:PDE, config:Dict[str, Any])->torch.Tensor:
+    os.makedirs(f'csv/{config['group']}', exist_ok=True)
+    os.makedirs(f'html/{config['group']}', exist_ok=True)
 
-    run.define_metric('loss', summary='min')
-    run.define_metric('RL2', summary='min')
-    run.define_metric('RL1', summary='min')
-    run.define_metric('RLI', summary='min')
-    torch.manual_seed(run.config.seed)
+    torch.manual_seed(config['seed'])
 
-    pde.sampled_pts(*run.config.N_train)
+    pde.sampled_pts(*config['N_train'])
     pde.X_domain.requires_grad = True
     pde.X_domain = pde.X_domain.to(DEVICE)
     pde.rhs = pde.rhs.to(DEVICE)
     
-    model = PINN(**run.config.hyperparams).to(DEVICE)
-    if 'forward' in run.config:
+    model = PINN(**config['hyperparams']).to(DEVICE)
+    if 'forward' in config.keys():
         local_vars = {}
-        exec(run.config.forward, globals(), local_vars)
+        exec(config['forward'], globals(), local_vars)
         model.forward = types.MethodType(local_vars['forward'], model)
-    run.summary['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
-    
-    optimizer = torch.optim.Adam(model.parameters(), lr=run.config.lr)
+    config['summary']['params'] = torch.nn.utils.parameters_to_vector(model.parameters()).numel()
+
+    optimizer = torch.optim.Adam(model.parameters(), lr=config['lr'])
     model.train()
 
-    truth = torch.tensor(run.config.truth).reshape(run.config.shape)
+    truth = torch.tensor(config['truth']).reshape(config['shape'])
     norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
-    df = pd.DataFrame(index=range(run.config.train_iter),
+    df = pd.DataFrame(index=range(config['train_iter']),
         columns=[ 'power', 'seed', 'loss', 'time', 'RL2', 'RL1', 'RLI' ])
-    df['power'] = run.config.power
-    df['seed'] = run.config.seed
+    df['power'] = config['power']
+    df['seed'] = config['seed']
 
-    for step in range(run.config.train_iter):
+    for step in range(config['train_iter']):
         timestamp = time.time()
         optimizer.zero_grad()
         loss = pde.loss(pde, model)
-        solution = model(pde.X_domain).detach().squeeze().reshape(run.config.shape).cpu()
+        solution = model(pde.X_domain).detach().squeeze().reshape(config['shape']).cpu()
         diff = solution - truth
         loss.backward()
         optimizer.step()
+        
         df.loc[step, 'loss'] = loss.item()
         df.loc[step, 'time'] = time.time() - timestamp
         df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
         df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
         df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
-        df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
-        run.log({
-            "loss": df.loc[step, 'loss'],
-            "solution": wandb.Image(solution.unsqueeze(-1).numpy()),
-            "error": wandb.Image(diff.unsqueeze(-1).numpy()),
-            'RL2': df.loc[step, 'RL2'],
-            'RL1': df.loc[step, 'RL1'],
-            'RLI': df.loc[step, 'RLI'],
-        }, step=step)
-        if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
-            go.Figure(data=[
-                go.Surface(
-                    x=pde.X_domain[:,0].detach().reshape(run.config.shape).cpu(),
-                    y=pde.X_domain[:,1].detach().reshape(run.config.shape).cpu(),
-                    z=solution,
-                    opacity=0.5, name='solution'),
-                go.Scatter3d(
-                    x=pde.X_domain[:,0].detach().cpu(),
-                    y=pde.X_domain[:,1].detach().cpu(),
-                    z=diff.flatten(),
-                    mode='markers', name='diff'),
-            ]).write_html(f'html/{run.group}/{run.id}.html',
-                           include_plotlyjs='cdn', full_html=False,
-                           div_id=f'{run.name}-{step}')
+        # print(df.iloc[step])
+        row = df.loc[step]
+        print(f"step={step},", ", ".join(f"{k}={row[k]}" for k in df.columns))
 
+    df.to_csv(f'csv/{config["group"]}/{config["id"]}.csv', index=True, index_label='step')
     model.eval()
-    pde.sampled_pts(*run.config.N_test)
+    pde.sampled_pts(*config['N_test'])
     return model(pde.X_domain.to(DEVICE)).cpu()

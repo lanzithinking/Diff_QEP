@@ -1,8 +1,8 @@
 import argparse, os, sys, inspect
 sys.path.insert(0, 'src')
-sys.path.insert(0, 'test')
+sys.path.insert(0, 'experiments')
 
-import torch, wandb
+import torch
 from eikonal.eikonal_PDE import Eikonal
 from eikonal.eikonal_CH_transform import solve_Eikonal
 
@@ -33,44 +33,45 @@ def main(args):
 
     """ solver configuration """
     n = 24  # mesh refinement level for spacial discretization (x, y)
-    run = wandb.init(
+    config = dict(
         project="Diff_QEP",
         name=f"E-0-{args.seed}",
         id=os.getenv("SLURM_JOB_ID"),
         group=eikonal.__class__.__name__,
-        config=dict(
-            power=0,
-            seed=args.seed,
-            lr=1e-3,
-            hyperparams={
-                'depth': 5,
-                'width': 200,
-                'in_features': 2,
-                },
-            train_iter=5001,
-            save_freq=1000,
-            shape=(n, n),
-            N_train=((n+1)**2, 100),
-            N_test=((n+1)**2, 100),
-            pde=eikonal.to_dict(),
-            loss=inspect.getsource(loss),
-            truth=solve_Eikonal(n, eikonal.eps).tolist()
-        )
+        power=0,
+        seed=args.seed,
+        lr=1e-3,
+        hyperparams={
+            'depth': 5,
+            'width': 200,
+            'in_features': 2,
+            },
+        train_iter=5001,
+        save_freq=1000,
+        shape=(n, n),
+        N_train=((n+1)**2, 100),
+        N_test=((n+1)**2, 100),
+        pde=eikonal.to_dict(),
+        loss=inspect.getsource(loss),
+        truth=solve_Eikonal(n, eikonal.eps).tolist(),
+        summary={}
     )
-    solution = solve(eikonal, run).detach().squeeze()
-    truth = torch.tensor(run.config.truth)
+    
+    
+    solution = solve(eikonal, config).detach().squeeze()
+    truth = torch.tensor(config['truth'])
     diff = solution - truth
     go.Figure(data=[
         go.Surface(
-            x=eikonal.X_domain[:,0].reshape(run.config.shape),
-            y=eikonal.X_domain[:,1].reshape(run.config.shape),
-            z=truth.reshape(run.config.shape),
+            x=eikonal.X_domain[:,0].reshape(config['shape']),
+            y=eikonal.X_domain[:,1].reshape(config['shape']),
+            z=truth.reshape(config['shape']),
             opacity=0.5, name='truth'),
         go.Scatter3d(
             x=eikonal.X_domain[:,0],
             y=eikonal.X_domain[:,1],
             z=solution,
-            mode='markers', name=run.name),
+            mode='markers', name=config['name']),
         go.Scatter3d(
             x=eikonal.X_domain[:,0],
             y=eikonal.X_domain[:,1],
@@ -83,12 +84,15 @@ def main(args):
                 xanchor="left", yanchor="top",
             ),
         )
-    ).write_html(f'html/{run.group}/{run.id}.html', include_plotlyjs='cdn',
-                 full_html=False, div_id=f'{run.name}-{run.config.train_iter}')
-    run.summary['RL2'] = (diff.square().sum() / truth.square().sum()).sqrt()
-    run.summary['RL1'] = (diff.abs().sum() / truth.abs().sum())
-    run.summary['RLI'] = (diff.abs().max() / truth.abs().max())
-    run.finish()
+    ).write_html(f'html/{config["group"]}/{config["id"]}.html', include_plotlyjs='cdn',
+                 full_html=False, div_id=f'{config["name"]}-{config["train_iter"]}')
+    config['summary']['RL2'] = (diff.square().sum() / truth.square().sum()).sqrt()
+    config['summary']['RL1'] = (diff.abs().sum() / truth.abs().sum())
+    config['summary']['RLI'] = (diff.abs().max() / truth.abs().max())
+    print(f"RL1: {config['summary']['RL1']}",
+          f"RL2: {config['summary']['RL2']}",
+          f"RLI: {config['summary']['RLI']}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("Solve Eikonal equation Physics-Informed Neural Network")
