@@ -2,8 +2,6 @@
 
 import os, sys
 import torch, pandas as pd
-import plotly.graph_objects as go
-import wandb.wandb_run
 
 torch.set_default_dtype(torch.float64)
 
@@ -59,47 +57,42 @@ class QEPsolver(gpytorch.models.ApproximateQEP):
 
 
 
-def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
-    os.makedirs(f'csv/{run.group}', exist_ok=True)
-    os.makedirs(f'html/{run.group}', exist_ok=True)
+def solve(pde:PDE, config:dict)->torch.Tensor:
+    os.makedirs(f'csv/{config["group"]}', exist_ok=True)
+    os.makedirs(f'html/{config["group"]}', exist_ok=True)
 
-    run.define_metric('loss', summary='min')
-    run.define_metric('RL2', summary='min')
-    run.define_metric('RL1', summary='min')
-    run.define_metric('RLI', summary='min')
-    torch.manual_seed(run.config.seed)
+    torch.manual_seed(config['seed'])
 
-    pde.sampled_pts(*run.config.N_train)
-
+    pde.sampled_pts(*config['N_train'])
 
     # model.pde is pde after initialization
-    model = QEPsolver(run.config.power, pde, run.config.num_inducing)
+    model = QEPsolver(config['power'], pde, config['num_inducing'])
     model.covar_module.base_kernel.register_constraint(
         "raw_lengthscale",
-        gpytorch.constraints.Interval(*run.config.constraints_interval)
+        gpytorch.constraints.Interval(*config['constraints_interval'])
     )
 
     setattr(model, 'likelihood',  gpytorch.likelihoods.QExponentialLikelihood(
-        power=torch.tensor(run.config.power),
-        noise_constraint=gpytorch.constraints.Interval(*run.config.constraints_interval)
+        power=torch.tensor(config['power']),
+        noise_constraint=gpytorch.constraints.Interval(*config['constraints_interval'])
     ))
 
-    model.likelihood.noise = torch.tensor(run.config.noise)
+    model.likelihood.noise = torch.tensor(config['noise'])
 
     model.train()
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=run.config.lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=config['lr'])
     mll = gpytorch.mlls.VariationalELBO(model.likelihood, model,
                                 num_data=model.pde.X_db.shape[0])
-    
-    truth = torch.tensor(run.config.truth)
-    norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
-    df = pd.DataFrame(index=range(run.config.train_iter),
-        columns=[ 'power', 'seed', 'loss', 'noise', 'RL2', 'RL1', 'RLI' ])
-    df['power'] = run.config.power
-    df['seed'] = run.config.seed
 
-    for step in range(run.config.train_iter):
+    truth = torch.tensor(config['truth'])
+    norms = [ truth.abs().max(), truth.abs().sum(), truth.square().sum() ]
+    df = pd.DataFrame(index=range(config['train_iter']),
+        columns=[ 'power', 'seed', 'loss', 'noise', 'RL2', 'RL1', 'RLI' ])
+    df['power'] = config['power']
+    df['seed'] = config['seed']
+
+    for step in range(config['train_iter']):
         optimizer.zero_grad()
 
         with gpytorch.settings.cholesky_jitter(double_value=1e-6):
@@ -111,45 +104,19 @@ def solve(pde:PDE, run:wandb.wandb_run.Run)->torch.Tensor:
             loss = -mll(gpytorch.distributions.MultivariateQExponential(m, v, power=output.power),
                         torch.cat([model.pde.rhs, model.pde.bdy], dim=-1)).sum()
         solution = pde.extract_solution(output.mean, None)[0][0].detach()
-        diff = (solution - truth).reshape(run.config.shape)
+        diff = (solution - truth).reshape(config['shape'])
+        loss.backward()
+        optimizer.step()
         df.loc[step, 'loss'] = loss.item()
         df.loc[step, 'noise'] = model.likelihood.noise.item()
         df.loc[step, 'RL2'] = (diff.square().sum() / norms[2]).sqrt().item()
         df.loc[step, 'RL1'] = (diff.abs().sum() / norms[1]).item()
         df.loc[step, 'RLI'] = (diff.abs().max() / norms[0]).item()
-        df.iloc[:step+1].to_csv(f'csv/{run.group}/{run.id}.csv', index=True, index_label='step')
-        run.log({
-            'loss': loss.item(),
-            'noise': model.likelihood.noise.item(),
-            'lengthscale': (
-                model.covar_module.base_kernel.lengthscale.squeeze()[0].mean(),
-                model.covar_module.base_kernel.lengthscale.squeeze()[1].mean()),
-            'solution': wandb.Image(solution.reshape(run.config.shape).unsqueeze(-1).numpy()),
-            'error': wandb.Image(diff.unsqueeze(-1).numpy()),
-            'RL2': df.loc[step, 'RL2'],
-            'RL1': df.loc[step, 'RL1'],
-            'RLI': df.loc[step, 'RLI'],
-        }, step=step)
-        if hasattr(run.config, 'save_freq') and step % run.config.save_freq == 0:
-            go.Figure(data=[
-                go.Surface(
-                    x=pde.X_domain[:,0].reshape(run.config.shape),
-                    y=pde.X_domain[:,1].reshape(run.config.shape),
-                    z=solution.reshape(run.config.shape),
-                    opacity=0.5, name='solution'),
-                go.Scatter3d(
-                    x=pde.X_domain[:,0],
-                    y=pde.X_domain[:,1],
-                    z=diff.flatten(),
-                    mode='markers', name='diff'),
-                ]).write_html(f'html/{run.group}/{run.id}.html',
-                           include_plotlyjs='cdn', full_html=False,
-                           div_id=f'{run.name}-{step}')
-        loss.backward()
-        optimizer.step()
+        row = df.loc[step]
+        print(f"step={step},", ", ".join(f"{k}={row[k]}" for k in df.columns))
 
     model.eval()
-    pde.sampled_pts(*run.config.N_test)
+    pde.sampled_pts(*config["N_test"])
 
     with gpytorch.settings.fast_pred_var():
         m, v = model.predict(pde.X_db)
